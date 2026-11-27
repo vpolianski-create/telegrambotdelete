@@ -2,7 +2,7 @@ name: Build Smart Busel installer
 
 on:
   push:
-    branches: ["**"]
+    branches: ["**", "!backup/**", "!develop/**"]
     tags: ["busel-v*"]
     paths: ["smart-busel/**", ".github/workflows/build-busel.yml"]
   workflow_dispatch: {}
@@ -13,6 +13,7 @@ permissions:
 jobs:
   # ——— Windows: установщик .exe ———
   build:
+    if: "!startsWith(github.ref, 'refs/heads/develop/') && !startsWith(github.ref, 'refs/heads/backup/')"
     runs-on: windows-latest
     # обычно 2–3 минуты; если машина GitHub зависнет, сборка оборвётся через 20 минут, а не через часы
     timeout-minutes: 20
@@ -41,6 +42,7 @@ jobs:
 
   # ——— Android: APK (установить на телефон) и AAB (для Google Play) ———
   android:
+    if: "!startsWith(github.ref, 'refs/heads/develop/') && !startsWith(github.ref, 'refs/heads/backup/')"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

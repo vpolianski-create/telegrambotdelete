@@ -1,0 +1,82 @@
+name: Smart Busel TEST (isolated)
+
+on:
+  push:
+    branches: ["develop/v1.11"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test-build:
+    if: github.ref == 'refs/heads/develop/v1.11'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: smart-busel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: smart-busel/package-lock.json
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - run: npm ci
+      - run: npm run validate-content
+      - run: npm test
+      - run: node scripts/prepare-test-build.mjs
+      - name: Windows isolated installer
+        if: runner.os == 'Windows'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run dist
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: smart-busel-TEST-windows-${{ github.sha }}
+          path: smart-busel/release-test/*TEST*.exe
+          if-no-files-found: error
+      - name: Android isolated debug APK
+        if: runner.os == 'Linux'
+        run: |
+          npm run build
+          npx cap sync android
+          cd android
+          ./gradlew --no-daemon assembleDebug
+      - name: Verify Android isolation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          test -x "$aapt"
+          "$aapt" dump badging "$apk" > test-badging.txt
+          grep -F "package: name='by.smartbusel.app.test'" test-badging.txt
+          "$aapt" dump permissions "$apk" > test-permissions.txt
+          if grep -E 'android.permission.(INTERNET|REQUEST_INSTALL_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION)' test-permissions.txt; then exit 1; fi
+          mkdir -p release-test
+          cp "$apk" release-test/Umny-Busel-TEST.apk
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: smart-busel-TEST-android-${{ github.sha }}
+          path: |
+            smart-busel/release-test/Umny-Busel-TEST.apk
+            smart-busel/test-badging.txt
+            smart-busel/test-permissions.txt
+          if-no-files-found: error
