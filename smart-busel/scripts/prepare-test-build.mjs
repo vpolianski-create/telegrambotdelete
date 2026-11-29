@@ -114,8 +114,13 @@ const changes = [
   ],
   [
     "src/platform/index.ts",
-    "  if (!url.startsWith(RELEASES)) return;",
-    "  return; // TEST: no production release download"
+    `export function openDownload(url: string): void {
+  if (!url.startsWith(RELEASES)) return;
+  if (window.busel?.openExternal) { void window.busel.openExternal(url); return; }
+  if (isAndroid()) { window.location.href = url; return; } // Capacitor открывает внешние адреса в браузере
+  window.open(url, '_blank', 'noopener');
+}`,
+    "export function openDownload(_url: string): void { /* TEST: no production release download. */ }"
   ],
   [
     "src/screens/Parent.tsx",
@@ -140,7 +145,7 @@ const changes = [
 ];
 const staged = new Map();
 for (const [p, before, after, expected = 1] of changes) {
-  const source = staged.get(p) ?? fs.readFileSync(path.join(root, p), 'utf8');
+  const source = staged.get(p) ?? fs.readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
   const count = source.split(before).length - 1;
   if (count !== expected) throw new Error('TEST isolation patch mismatch: ' + p + ' (' + count + ' vs ' + expected + ')');
   staged.set(p, source.split(before).join(after));
