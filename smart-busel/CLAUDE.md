@@ -74,3 +74,6 @@ Android: Capacitor 8 (`@capacitor/core|android|filesystem|app|share|screen-orien
 - Учебный контент (JSON-файлы с заданиями) и внешний вид не меняй без моей прямой просьбы.
 - Новые библиотеки не устанавливай без моего согласия (кроме инструментов для тестов, если я их одобрил).
 - Перед крупными изменениями показывай план и жди моего подтверждения.
+
+## Совместная разработка 2.0 (дополнение 05.12.2026)
+Перед задачей прочитай [центр управления](docs/project/README.md), [COMMON_PROTOCOL.md](docs/project/COMMON_PROTOCOL.md), [CLAUDE_TASKS.md](docs/project/CLAUDE_TASKS.md), [TASK_REGISTER.md](docs/project/TASK_REGISTER.md), [DECISIONS.md](docs/project/DECISIONS.md), [HANDOFF.md](docs/project/HANDOFF.md). Старые инструкции по выпуску не являются разрешением. Main/backup не изменять. L-00 — только аудит/план, без изменения исходников и push до согласования C-00. Не запускать production jobs на task-ветках. При противоречии остановить затрагиваемую операцию и передать владельцу. Существующие инструкции сохранены.
