@@ -2,6 +2,8 @@ name: Smart Busel TEST (isolated)
 
 on:
   push:
+    branches: ["develop/v1.11", "develop/c-*", "develop/l-*"]
+  pull_request:
     branches: ["develop/v1.11"]
   workflow_dispatch: {}
 
@@ -9,8 +11,32 @@ permissions:
   contents: read
 
 jobs:
+  eligibility:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = vpolianski-create/telegrambotdelete
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              test "$GITHUB_BASE_REF" = develop/v1.11
+              test "$(jq -r .pull_request.head.repo.full_name "$GITHUB_EVENT_PATH")" = "$GITHUB_REPOSITORY"
+              [[ "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ]]
+              branch=$GITHUB_HEAD_REF ;;
+            push|workflow_dispatch)
+              [[ "$GITHUB_REF" == refs/heads/* ]]
+              test "$(jq -r .deleted "$GITHUB_EVENT_PATH")" != true
+              branch=$GITHUB_REF_NAME
+              if [[ "$branch" == develop/v1.11 ]]; then exit 0; fi ;;
+            *) exit 1 ;;
+          esac
+          [[ "$branch" =~ ^develop/[cl]-[0-9]+[a-z]?$ ]]
+
   test-build:
-    if: github.ref == 'refs/heads/develop/v1.11'
+    needs: eligibility
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -37,15 +64,32 @@ jobs:
           cache: gradle
       - run: npm ci
       - run: npm run validate-content
+      - name: Restore generated review report in disposable Windows checkout
+        if: runner.os == 'Windows'
+        run: git restore --source=HEAD --worktree -- CONTENT_REVIEW.md
       - run: npm test
       - run: node scripts/prepare-test-build.mjs
+        env:
+          BUSEL_DISPOSABLE: "1"
+      - run: node scripts/verify-test.mjs source
       - name: Windows isolated installer
         if: runner.os == 'Windows'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npm run dist
-      - uses: actions/upload-artifact@v4
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e busel-guard-ok.txt
+          test ! -e busel-guard.nsh
+          trap 'rm -f busel-guard.nsh busel-guard-ok.txt' EXIT
+          node scripts/verify-test.mjs nsis
+          npm run dist -- --config.nsis.include=busel-guard.nsh
+          test -s busel-guard-ok.txt
+      - name: Verify NSIS payload
         if: runner.os == 'Windows'
+        run: node scripts/verify-test.mjs windows
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
         with:
           name: smart-busel-TEST-windows-${{ github.sha }}
           path: smart-busel/release-test/*TEST*.exe
@@ -56,7 +100,16 @@ jobs:
           npm run build
           npx cap sync android
           cd android
-          ./gradlew --no-daemon assembleDebug
+          debug_store="$RUNNER_TEMP/busel-test.jks"
+          test ! -e "$debug_store"
+          trap 'rm -f -- "$debug_store"' EXIT
+          keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Android Debug,O=Android,C=US" -storetype JKS -keystore "$debug_store" -storepass android -keypass android
+          keytool -exportcert -keystore "$debug_store" -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/busel-test.der"
+          ./gradlew --no-daemon assembleDebug \
+            -Pandroid.injected.signing.store.file="$debug_store" \
+            -Pandroid.injected.signing.store.password=android \
+            -Pandroid.injected.signing.key.alias=androiddebugkey \
+            -Pandroid.injected.signing.key.password=android
       - name: Verify Android isolation
         if: runner.os == 'Linux'
         shell: bash
@@ -69,10 +122,27 @@ jobs:
           grep -F "package: name='by.smartbusel.app.test'" test-badging.txt
           "$aapt" dump permissions "$apk" > test-permissions.txt
           if grep -E 'android.permission.(INTERNET|REQUEST_INSTALL_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION)' test-permissions.txt; then exit 1; fi
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > manifest.txt
+          grep -Eq 'android:allowBackup.*0x0$' manifest.txt
+          grep -F 'by.smartbusel.app.test.fileprovider"' manifest.txt
+          if grep -Eq 'by\.smartbusel\.app\.fileprovider"|dataExtractionRules|fullBackupContent' manifest.txt; then exit 1; fi
+          grep -F "application-label:'Умный Бусел TEST'" test-badging.txt
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -x "$signer"
+          "$signer" verify --print-certs "$apk" | tee signer.txt
+          expected=$(sha256sum "$RUNNER_TEMP/busel-test.der" | cut -d' ' -f1)
+          test "$expected" != a02f30764360b0795985a4b0cfa6240f6e6acbcefff85ecf1ec6a999b2282a81
+          test "$(grep -c 'certificate SHA-256 digest:' signer.txt)" = 1
+          actual=$(awk '/^(Signer #1|V2 Signer:) certificate SHA-256 digest:/ {print tolower($NF)}' signer.txt)
+          test "$actual" = "$expected"
+          extracted=$(mktemp -d)
+          trap 'rm -rf -- "$extracted"' EXIT
+          unzip -oq "$apk" 'assets/public/*' -d "$extracted"
+          node scripts/verify-test.mjs android "$extracted"
           mkdir -p release-test
           cp "$apk" release-test/Umny-Busel-TEST.apk
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
         with:
           name: smart-busel-TEST-android-${{ github.sha }}
           path: |
