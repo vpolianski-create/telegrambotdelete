@@ -15,6 +15,8 @@ import { praiseIdeas, weekReport } from '../engine/report';
 import { statusCounts, topicStatus } from '../engine/status';
 import { hasEnglishVoice, voiceHint } from '../audio/speech';
 import { Logo } from '../components/Logo';
+import { parentPin } from '../store/parentPin';
+import { validProgress } from '../../electron/progress';
 import { snapshot, todayStr, useApp } from '../store/useApp';
 
 type Tab = 'stats' | 'report' | 'rewards' | 'settings' | 'sync' | 'backup';
@@ -214,7 +216,9 @@ function Rewards() {
 }
 
 function SettingsTab() {
-  const { settings: s, updateSettings } = useApp();
+  const { settings: s, updateSettings, changePin } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [pinMsg, setPinMsg] = useState('');
   const [pin, setPin] = useState('');
   const num = (k: 'dailyGoal' | 'dailyLimitMin' | 'breakEveryMin', label: string, hint: string) => (
     <label className="flex items-center justify-between gap-3">
@@ -257,10 +261,15 @@ function SettingsTab() {
           {!hasEnglishVoice() && <p className="text-sm text-mute">{voiceHint()}</p>}
         </div>
       </Card>
-      <Card title="Смена PIN">
+      <Card title="Смена PIN на этом устройстве">
+        {pinMsg && <p role="status">{pinMsg}</p>}
         <div className="phone-stack flex gap-2">
-          <input value={pin} inputMode="numeric" onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="Новый PIN" placeholder="4–6 цифр" className="rounded-xl2 border p-2 max-sm:min-h-touch" />
-          <button disabled={pin.length < 4} onClick={() => { updateSettings({ pin, pinChanged: true }); setPin(''); }} className="rounded-xl2 bg-brand px-4 text-onbrand disabled:opacity-40">Сохранить</button>
+          <input type="password" disabled={busy} value={pin} inputMode="numeric" onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="Новый PIN" placeholder="4–6 цифр" className="rounded-xl2 border p-2 max-sm:min-h-touch" />
+          <button disabled={busy || pin.length < 4} onClick={async () => {
+            setBusy(true);
+            try { await changePin(pin).finally(() => setBusy(false)); setPin(''); setPinMsg('PIN изменён на этом устройстве'); }
+            catch { setPinMsg('Не удалось сохранить PIN. Выберите 4–6 цифр, кроме 0000.'); }
+          }} className="rounded-xl2 bg-brand px-4 text-onbrand disabled:opacity-40">Сохранить</button>
         </div>
       </Card>
     </>
@@ -275,13 +284,16 @@ function Backup() {
   };
   const importData = async (f: File | undefined) => {
     if (TEST_BUILD || !f) return;
-    if (await syncService.enabled()) { setMsg('Сначала отключите синхронизацию (раздел «Синхронизация»), потом загрузите копию.'); return; }
+    let saving = false;
     try {
+      if (await syncService.enabled()) { setMsg('Сначала отключите синхронизацию (раздел «Синхронизация»), потом загрузите копию.'); return; }
       const raw = JSON.parse(await f.text());
-      if (typeof raw.points !== 'number') throw new Error('bad');
-      store.importData(raw);
+      if (!validProgress(raw)) { setMsg('Файл повреждён или создан другой версией. Прогресс не изменён.'); return; }
+      if (!window.confirm('Заменить текущий прогресс? Сначала сохраним копию для отката. Отметки по переписанным темам старых версий будут сброшены. PIN устройства останется прежним.')) return;
+      saving = true;
+      await store.importData(raw);
       setMsg('Прогресс загружен');
-    } catch { setMsg('Не получилось прочитать файл'); }
+    } catch { setMsg(saving ? 'Не удалось создать резервную копию или сохранить прогресс. Проверьте свободное место.' : 'Не удалось проверить синхронизацию или прочитать файл.'); }
   };
   return (
     <Card title="Резервная копия прогресса">
@@ -292,7 +304,7 @@ function Backup() {
           <button disabled className="rounded-xl2 bg-soft px-5 py-3">Импорт отключён в TEST</button>
         ) : (
           <label className="cursor-pointer rounded-xl2 bg-soft px-5 py-3">Загрузить из файла
-            <input type="file" accept=".json" className="hidden" onChange={(e) => void importData(e.target.files?.[0])} />
+            <input type="file" accept=".json" className="hidden" onChange={(e) => { void importData(e.target.files?.[0]); e.target.value = ''; }} />
           </label>
         )}
         {msg && <span className="font-bold">{msg}</span>}
@@ -357,18 +369,34 @@ function VersionLine() {
 }
 
 export function Parent({ onBack }: { onBack?: () => void }) {
-  const { settings, updateSettings } = useApp();
+  const { pinChanged, pinUnavailable, changePin } = useApp();
+  const [changeError, setChangeError] = useState('');
+  useEffect(() => () => { void parentPin.close(); }, []);
   const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
-  const [wrong, setWrong] = useState(false);
+  const [wrong, setWrong] = useState('');
   const [tab, setTab] = useState<Tab>('stats');
   /** Телефон: открыт ли раздел (иначе — список разделов). */
   const [section, setSection] = useState(false);
   const [newPin, setNewPin] = useState('');
   const phone = typeof window !== 'undefined' && !!window.matchMedia?.('(max-width: 639px)').matches;
   useEffect(() => (section ? interceptBack(() => { setSection(false); return true; }) : undefined), [section]);
-  const tryPin = () => { const good = pin === settings.pin; setOk(good); setWrong(!good); if (!good) setPin(''); };
+  const tryPin = async () => {
+    if (busy) return;
+    setBusy(true);
+    const message = await parentPin.check(pin, true).finally(() => setBusy(false));
+    setWrong(message);
+    setPin('');
+    if (!message) setOk(true);
+  };
 
+  if (pinUnavailable) return (
+    <main className="mx-auto max-w-sm p-6">
+      <AppBar title="Родителям" onBack={onBack} />
+      <p role="alert">Запись PIN на этом устройстве недоступна. Прогресс сохранён. Не удаляйте приложение и не сбрасывайте данные.</p>
+    </main>
+  );
   if (!ok) {
     return (
       <main className="mx-auto mt-10 flex max-w-sm flex-col items-stretch gap-4 rounded-panel bg-card p-8 shadow max-sm:mt-0 max-sm:bg-transparent max-sm:shadow-none">
@@ -376,14 +404,15 @@ export function Parent({ onBack }: { onBack?: () => void }) {
         <span className="max-sm:hidden"><Logo height={64} /></span>
         <h1 className="text-2xl font-extrabold max-sm:text-center">Родительский режим</h1>
         <p className="text-mute max-sm:text-center">Введите PIN, чтобы открыть статистику, награды и настройки.</p>
+        {busy && <p role="status">Проверяем PIN…</p>}
         {phone ? (
-          <PinPad value={pin} onChange={(v) => { setPin(v); setWrong(false); }} onSubmit={tryPin} error={wrong ? 'PIN не подошёл' : undefined} />
+          <fieldset disabled={busy}><PinPad value={pin} onChange={(v) => { setPin(v); setWrong(''); }} onSubmit={tryPin} error={wrong || undefined} /></fieldset>
         ) : (
           <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); tryPin(); }}>
-            <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} aria-label="PIN" autoFocus
+            <input type="password" inputMode="numeric" disabled={busy} value={pin} onChange={(e) => setPin(e.target.value)} aria-label="PIN" autoFocus
               className="rounded-xl2 border p-3 text-center text-2xl tracking-widest" />
-            {wrong && <p className="text-center text-mute">PIN не подошёл</p>}
-            <button type="submit" className="rounded-xl2 bg-brand font-bold text-onbrand">Войти</button>
+            {wrong && <p className="text-center text-mute" role="alert">{wrong}</p>}
+            <button disabled={busy} type="submit" className="rounded-xl2 bg-brand font-bold text-onbrand">Войти</button>
           </form>
         )}
       </main>
@@ -398,13 +427,18 @@ export function Parent({ onBack }: { onBack?: () => void }) {
         : <AppBar title="Родителям" onBack={onBack} />}
       <h1 className="text-4xl font-extrabold max-sm:hidden">Родительский режим</h1>
       <div className={section ? 'max-sm:hidden' : ''}><AutoUpdateCard /></div>
-      {!settings.pinChanged && (
+      {!pinChanged && (
         <div className={`rounded-xl3 border border-line bg-warn/15 p-4 ${section ? 'max-sm:hidden' : ''}`}>
-          <p className="mb-2 font-bold">Смените PIN по умолчанию (0000)</p>
+          <p className="mb-2 font-bold">Смените PIN по умолчанию (0000) на этом устройстве</p>
+          {changeError && <p role="alert">{changeError}</p>}
           <div className="phone-stack flex gap-2">
-            <input value={newPin} inputMode="numeric" onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="Новый PIN" placeholder="4–6 цифр" className="rounded-xl2 border p-2 max-sm:min-h-touch" />
-            <button disabled={newPin.length < 4} className="rounded-xl2 bg-brand px-4 text-onbrand disabled:opacity-40"
-              onClick={() => updateSettings({ pin: newPin, pinChanged: true })}>Сохранить</button>
+            <input type="password" disabled={busy} value={newPin} inputMode="numeric" onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))} aria-label="Новый PIN" placeholder="4–6 цифр" className="rounded-xl2 border p-2 max-sm:min-h-touch" />
+            <button disabled={busy || newPin.length < 4} className="rounded-xl2 bg-brand px-4 text-onbrand disabled:opacity-40"
+              onClick={async () => {
+                setBusy(true);
+                try { await changePin(newPin).finally(() => setBusy(false)); setNewPin(''); }
+                catch { setChangeError('Не удалось сохранить PIN. Выберите 4–6 цифр, кроме 0000.'); }
+              }}>Сохранить</button>
           </div>
         </div>
       )}

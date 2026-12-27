@@ -56,7 +56,7 @@ const BACK: Partial<Record<Route['name'], (r: Route) => Route>> = {
 };
 
 export default function App() {
-  const { init, ready, settings, mistakes } = useApp();
+  const { init, ready, storage, retrySave, settings, mistakes } = useApp();
   const reviewCount = useMemo(() => reviewList(mistakes, 99).length, [mistakes]);
   const scroller = useRef<HTMLDivElement>(null);
   const [route, setRoute] = useState<Route>({ name: 'home' });
@@ -95,6 +95,14 @@ export default function App() {
     return true;
   }), [route]);
 
+  if (storage === 'blocked') return (
+    <main role="alert" className="mx-auto max-w-lg p-6">
+      {TEST_BUILD && <strong>TEST · тестовые данные</strong>}
+      <h1 className="my-4 text-xl font-bold">Не удалось открыть прогресс</h1>
+      <p>Запись приостановлена. Не удаляй приложение. Проверь доступ к памяти и свободное место вместе со взрослым.</p>
+      <button className="mt-4 rounded-xl bg-blue-700 px-4 py-3 text-white" onClick={() => void init()}>Повторить загрузку</button>
+    </main>
+  );
   if (!ready) return null;
   const home = () => setRoute({ name: 'home' });
   const subjectsList = () => setRoute({ name: 'subjects' });
@@ -107,6 +115,12 @@ export default function App() {
 
   return (
     <>
+      {storage === 'unsaved' && (
+        <div role="alert" className="fixed inset-x-2 bottom-4 z-[9999] mx-auto max-w-lg rounded-xl bg-red-900 p-3 text-white">
+          Прогресс не сохранён. Не закрывай приложение. Проверь свободное место.
+          <button className="block rounded-lg bg-white px-3 py-2 text-red-900" onClick={() => void retrySave()}>Повторить сохранение</button>
+        </div>
+      )}
       {TEST_BUILD && (
         <div style={{ height: 22, lineHeight: '22px', textAlign: 'center', background: '#92400e', color: '#fff', fontSize: 12 }}>
           TEST · тестовые данные

@@ -28,7 +28,7 @@ describe('тема «Как в Windows»', () => {
     store = await freshStore();
     await st().init();
     expect(st().settings.theme).toBe('light');
-    expect(st().settings.pin).toBe('1234');
+    expect(st().settings).not.toHaveProperty('pin');
     expect(st().points).toBe(40);
   });
 
@@ -42,7 +42,7 @@ describe('тема «Как в Windows»', () => {
   it('импорт резервной копии со светлой или тёмной темой её не меняет', async () => {
     installFakeDisk();
     store = await freshStore();
-    st().importData({ points: 5, settings: { theme: 'dark' } });
+    await st().importData({ points: 5, settings: { theme: 'dark' } });
     expect(st().settings.theme).toBe('dark');
   });
 

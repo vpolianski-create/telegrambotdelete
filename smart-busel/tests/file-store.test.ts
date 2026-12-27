@@ -73,3 +73,124 @@ describe('файл прогресса на Android', () => {
     expect([...files.keys()].filter((k) => k.startsWith('backups/'))).toHaveLength(0);
   });
 });
+
+describe('C-04.1 Android', () => {
+  const profile = { points: 73, mistakes: [{ question: '2+2', subject: 'math', topicId: 'math-t01', date: '2026-12-27' }] };
+  const old = JSON.stringify(profile);
+  it('нет основного файла, пропускает негодные копии и сохраняет историю', async () => {
+    const { fs, files } = memFs();
+    files.set('backups/1-data.json', old);
+    files.set('backups/2-data.json', '{"points":-1}');
+    files.set('backups/3-data.json', '{');
+    expect(await createFileStore(fs).load()).toEqual(profile);
+    expect(JSON.parse(files.get('data.json')!)).toEqual(profile);
+    expect(await createFileStore(fs).load()).toEqual(profile);
+  });
+  it('основной файл имеет приоритет над старым временным', async () => {
+    const { fs, files } = memFs();
+    files.set('data.json', old);
+    files.set('data.json.tmp', '{"points":5}');
+    expect(await createFileStore(fs).load()).toEqual(profile);
+  });
+  it('сбой восстановления не уничтожает единственный tmp', async () => {
+    const { fs, files } = memFs();
+    files.set('data.json.tmp', old);
+    const fail = async () => { throw Error('EIO'); };
+    await expect(createFileStore({ ...fs, write: fail, rename: fail }).load()).rejects.toThrow();
+    expect(files.get('data.json.tmp')).toBe(old);
+    expect(await createFileStore(fs).load()).toEqual(profile);
+  });
+  it('повреждение и отказ доступа не означают первый запуск', async () => {
+    const { fs, files } = memFs();
+    const fail = async () => { throw Error('EACCES'); };
+    await expect(createFileStore({ ...fs, list: fail }).load()).rejects.toThrow();
+    await expect(createFileStore({ ...fs, read: fail }).load()).rejects.toThrow();
+    files.set('data.json', '{');
+    files.set('backups/1-data.json', 'null');
+    await expect(createFileStore(fs).load()).rejects.toThrow();
+    expect(files.get('data.json')).toBe('{');
+  });
+  it('при повторном отказе rename старая версия доступна', async () => {
+    const { fs, files } = memFs(true);
+    files.set('data.json', old);
+    const s = createFileStore({ ...fs, rename: async () => { throw Error('EIO'); } });
+    await expect(s.save({ points: 88 })).rejects.toThrow();
+    expect(await createFileStore(fs).load()).toEqual(profile);
+  });
+  it('отказ записи виден вызывающему, очередь продолжает работу', async () => {
+    const { fs, files } = memFs();
+    files.set('data.json', old);
+    let fail = true;
+    const s = createFileStore({ ...fs, write: async (p, v) => {
+      if (fail) throw Error('ENOSPC');
+      await fs.write(p, v);
+    } });
+    await expect(s.save({ points: 88 })).rejects.toThrow();
+    expect(await s.load()).toEqual(profile);
+    fail = false;
+    await Promise.all([79, 88].map(points => s.save({ ...profile, points })));
+    expect(await createFileStore(fs).load()).toEqual({ ...profile, points: 88 });
+  });
+});
+
+describe('C-04.1 Android • прерывание замены', () => {
+  it('не зависит от существования backups и не размножает временные копии', async () => {
+    const { fs, files } = memFs(true);
+    const rename = fs.rename;
+    fs.rename = async (a, b) => {
+      if (b.includes('/')) throw Error('ENOENT');
+      await rename(a, b);
+    };
+    const store = createFileStore(fs);
+    for (const points of [1, 2, 3]) await store.save({ points });
+    expect(await store.load()).toEqual({ points: 3 });
+    expect([...files.keys()]).toEqual(['data.json']);
+  });
+  it('сбой после переноса оригинала и до подмены возвращает прежние данные', async () => {
+    const { fs, files } = memFs(true);
+    files.set('data.json', '{"points":73}');
+    const rename = fs.rename;
+    fs.rename = async (a, b) => {
+      if (a === 'data.json.tmp' && b === 'data.json') throw Error('EIO');
+      await rename(a, b);
+    };
+    await expect(createFileStore(fs).save({ points: 88 })).rejects.toThrow();
+    expect(files.get('data.json')).toBe('{"points":73}');
+  });
+  it('восстанавливает единственный файл отката после сбоя', async () => {
+    const { fs, files } = memFs();
+    files.set('data.json.rollback', '{"points":73}');
+    expect(await createFileStore(fs).load()).toEqual({ points: 73 });
+  });
+});
+
+it('Android не вращает резервные копии при ошибочной структуре профиля', async () => {
+  const { fs, files } = memFs();
+  files.set('data.json', '{"points":73,"mistakes":42}');
+  files.set('backups/1-data.json', '{"points":50}');
+  const s = createFileStore(fs, 'data.json', 1);
+  await s.backupOnStart();
+  expect(files.get('backups/1-data.json')).toBe('{"points":50}');
+  await expect(s.load()).resolves.toEqual({ points: 50 });
+});
+
+it('Android выводит PIN из локальных копий и не меняет оригинал до миграции', async () => {
+  const {fs,files} = memFs(true);
+  const old = JSON.stringify({points:90,settings:{pin:'4321'}});
+  files.set('data.json', old);
+  files.set('backups/old-data.json',old);
+  await createFileStore(fs).backupOnStart();
+  expect(files.get('data.json')).toBe(old);
+  expect(files.get('backups/old-data.json')).toBe(old);
+  expect(files.size).toBe(2);
+  files.set('data.json', JSON.stringify({schemaVersion:1,points:90,settings:{},daily:{},mistakes:[],topicResults:{},rewards:[]}));
+  await createFileStore(fs).backupOnStart();
+  for (const [k,v] of files) if (k.startsWith('backups/')) expect(JSON.parse(v).settings).toEqual({});
+});
+it('не заменяет rollback будущей версии старой копией',async()=>{
+  const {fs,files}=memFs();
+  files.set('data.json.rollback','{"schemaVersion":2,"points":90}');
+  files.set('backups/1-data.json','{"points":10}');
+  await expect(createFileStore(fs).load()).rejects.toThrow('Newer profile');
+  expect(files.has('data.json')).toBe(false);
+});

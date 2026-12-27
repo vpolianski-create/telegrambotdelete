@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Celebration } from './Celebration';
 import { Mascot } from './Mascot';
+import { parentPin } from '../store/parentPin';
 import { todayStr, useApp } from '../store/useApp';
 
 const TICK = 10;
@@ -10,6 +11,8 @@ export function SessionGuard() {
   const { tick, settings, daily, unlockToday } = useApp();
   const session = useRef(0);
   const [onBreak, setOnBreak] = useState(false);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
   const [pin, setPin] = useState('');
 
   useEffect(() => {
@@ -32,10 +35,17 @@ export function SessionGuard() {
         <h1 className="text-4xl font-bold">Отличная работа на сегодня, {settings.name}!</h1>
         <p className="text-xl text-mute">Пора отдохнуть. Завтра продолжим!</p>
         <div className="flex flex-wrap items-center justify-center gap-2 text-sm">
-          <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="PIN родителя"
+          <input type="password" inputMode="numeric" disabled={busy} value={pin} onChange={(e) => setPin(e.target.value)} placeholder="PIN родителя"
             aria-label="PIN родителя" className="min-h-touch rounded-xl2 border px-3" />
-          <button onClick={() => pin === settings.pin && unlockToday()} className="rounded-xl2 bg-soft px-4 font-bold">Продлить</button>
+          <button disabled={busy} onClick={async () => {
+            setBusy(true);
+            const error = await parentPin.check(pin).finally(() => setBusy(false));
+            setPin('');
+            setMessage(error);
+            if (!error) unlockToday();
+          }} className="rounded-xl2 bg-soft px-4 font-bold">{busy ? 'Проверяем…' : 'Продлить'}</button>
         </div>
+        {message && <p role="alert">{message}</p>}
       </Celebration>
     );
   }

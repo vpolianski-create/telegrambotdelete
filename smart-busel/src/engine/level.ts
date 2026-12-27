@@ -1,5 +1,6 @@
 /** Уровень растёт от общего числа баллов; каждый следующий требует чуть больше. */
 export function levelFor(points: number): { level: number; into: number; need: number } {
+  if (!Number.isFinite(points)) throw Error('Invalid points');
   let level = 1;
   let need = 100;
   let left = points;

@@ -12,6 +12,7 @@
  *
  * Модуль не знает ни про сеть, ни про шифрование — только про данные. Всё покрыто тестами (tests/sync-merge.test.ts).
  */
+import { publicSettings } from '../../electron/progress';
 import type { Data, DayLog, Mistake, Settings, TopicResult } from '../store/useApp';
 import type { Reward } from '../engine/rewards';
 import type { WordState } from '../engine/leitner';
@@ -54,11 +55,11 @@ const key = (...parts: string[]) => parts.join(SEP);
 
 /** Настройки, общие для всех устройств. Тема, размер шрифта и звук — у каждого устройства свои. */
 export const SHARED_SETTINGS: (keyof Settings)[] = [
-  'name', 'pin', 'pinChanged', 'rewardThreshold', 'rewardTexts', 'dailyGoal', 'dailyLimitMin', 'breakEveryMin', 'accessory',
+  'name', 'rewardThreshold', 'rewardTexts', 'dailyGoal', 'dailyLimitMin', 'breakEveryMin', 'accessory',
 ];
 /** Поля, где побеждает последнее изменение (кроме настроек). */
 const LWW_FIELDS = ['plan', 'lastTopic', 'rewardBase'] as const;
-/** Все ключи меток времени: «plan», «lastTopic», «rewardBase», «settings.pin» и т. д. */
+/** Все ключи меток времени: «plan», «lastTopic», «rewardBase», «settings.name» и т. д. */
 export const STAMP_KEYS: string[] = [...LWW_FIELDS, ...SHARED_SETTINGS.map((k) => `settings.${k}`)];
 
 const DAY_COUNTERS = ['sec', 'tasks', 'correct', 'words', 'topics'] as const;
@@ -283,7 +284,7 @@ function mergeRecords(a: Data['records'], b: Data['records']): Data['records'] {
 export function withoutSync(d: Data): Omit<Data, 'sync'> {
   const { sync: _drop, ...rest } = d;
   void _drop;
-  return rest;
+  return { ...rest, settings: publicSettings(rest.settings) };
 }
 
 /**
@@ -296,8 +297,10 @@ export function syncMerge(local: Data, meta: SyncMeta, remotes: SyncPayload[], a
   const othersSum = addCounters(...others.map((r) => r.own));
   const removed = new Set([...meta.removed, ...others.flatMap((r) => r.removed ?? [])]);
 
-  let data: Data = { ...local, mistakes: local.mistakes.filter((m) => !removed.has(mistakeKey(m))) };
+  let data: Data = { ...local, settings: publicSettings(local.settings), mistakes: local.mistakes.filter((m) => !removed.has(mistakeKey(m))) };
   let stamps = { ...meta.stamps };
+  delete stamps['settings.pin'];
+  delete stamps['settings.pinChanged'];
   for (const r of others) {
     const m = mergeState(data, stamps, r.data, r.stamps ?? {}, removed);
     data = m.data;

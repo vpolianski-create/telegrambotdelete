@@ -202,13 +202,13 @@ describe('синхронизация: «Работа над ошибками»',
 });
 
 describe('синхронизация: настройки', () => {
-  it('PIN, изменённый позже, побеждает на всех устройствах; тема и шрифт у каждого свои', () => {
+  it('старый PIN не передаётся между устройствами, тема и шрифт у каждого свои', () => {
     const cloud: Cloud = {};
-    const pc = device('pc', { settings: { pin: '1111', theme: 'dark', fontScale: 1 } as Data['settings'] }, { stamps: { 'settings.pin': 1000 } });
-    const phone = device('phone', { settings: { pin: '2222', theme: 'light', fontScale: 1.2 } as Data['settings'] }, { stamps: { 'settings.pin': 2000 } });
+    const pc = device('pc', { settings: { pin: '1111', theme: 'dark', fontScale: 1 } as unknown as Data['settings'] }, { stamps: { 'settings.pin': 1000 } });
+    const phone = device('phone', { settings: { pin: '2222', theme: 'light', fontScale: 1.2 } as unknown as Data['settings'] }, { stamps: { 'settings.pin': 2000 } });
     sync(pc, cloud); sync(phone, cloud); sync(pc, cloud);
-    expect(pc.data.settings.pin).toBe('2222');
-    expect(phone.data.settings.pin).toBe('2222');
+    expect(JSON.stringify(cloud)).not.toContain('settings.pin');
+    expect(JSON.stringify(cloud)).not.toContain('\"pin\"');
     expect(pc.data.settings.theme).toBe('dark');
     expect(phone.data.settings.theme).toBe('light');
     expect(pc.data.settings.fontScale).toBe(1);
@@ -217,18 +217,19 @@ describe('синхронизация: настройки', () => {
 
   it('настройки первого устройства семьи побеждают настройки по умолчанию на новом устройстве', () => {
     const cloud: Cloud = {};
-    const pc = device('pc', { settings: { pin: '4321', pinChanged: true, rewardThreshold: 150 } as Data['settings'] });
+    const pc = device('pc', { settings: { pin: '4321', pinChanged: true, rewardThreshold: 150 } as unknown as Data['settings'] });
     pc.data = { ...pc.data, sync: { ...pc.data.sync!, stamps: founderStamps({}) } };
     const phone = device('phone'); // PIN 0000 по умолчанию, меток нет
     sync(pc, cloud); sync(phone, cloud);
-    expect(phone.data.settings).toMatchObject({ pin: '4321', pinChanged: true, rewardThreshold: 150 });
+    expect(phone.data.settings.rewardThreshold).toBe(150);
+    expect(phone.data.settings).not.toHaveProperty('pin');
   });
 
   it('метка времени ставится, только когда поле действительно изменилось', () => {
     const a = merge(null);
     const b = { ...a, settings: { ...a.settings, pin: '9999' }, plan: { date: '2026-11-14', topics: ['math-t01'] } };
     const s = changedStamps(a, b, 5000, { lastTopic: 7 });
-    expect(s).toEqual({ lastTopic: 7, 'settings.pin': 5000, plan: 5000 });
+    expect(s).toEqual({ lastTopic: 7, plan: 5000 });
     expect(changedStamps(a, { ...a }, 6000, s)).toBe(s);
     // смена темы оформления — только для этого устройства, метки нет
     expect(changedStamps(a, { ...a, settings: { ...a.settings, theme: 'dark' } }, 6000, {})).toEqual({});

@@ -29,10 +29,13 @@ describe('хранилище и синхронизация', () => {
     expect(st().sync?.familyId).toBe('f'.repeat(32));
   });
 
-  it('смена PIN ставит метку времени (чтобы новый PIN дошёл до других устройств)', () => {
+  it('смена PIN не передаётся другим устройствам', async () => {
+    await st().init();
     st().setSync(meta());
-    st().updateSettings({ pin: '5555', pinChanged: true });
-    expect(st().sync!.stamps['settings.pin']).toBe(new Date('2026-11-14T12:00:00').getTime());
+    const {parentPin} = await import('../src/store/parentPin');
+    expect(await parentPin.check('0000', true)).toBe('');
+    await st().changePin('5555');
+    expect(st().sync!.stamps['settings.pin']).toBeUndefined();
     expect(st().sync!.stamps['settings.theme']).toBeUndefined();
   });
 
@@ -63,9 +66,9 @@ describe('хранилище и синхронизация', () => {
     expect('sync' in store.snapshot()).toBe(false);
   });
 
-  it('загрузка копии из файла отключает старые сведения синхронизации (иначе прогресс мог бы удвоиться)', () => {
+  it('загрузка копии из файла отключает старые сведения синхронизации (иначе прогресс мог бы удвоиться)', async () => {
     st().setSync(meta());
-    st().importData({ ...store.merge(null), points: 300 });
+    await st().importData({ ...store.merge(null), points: 300 });
     expect(st().points).toBe(300);
     expect(st().sync).toBeUndefined();
   });
@@ -76,4 +79,16 @@ describe('хранилище и синхронизация', () => {
     st().applySynced({ ...mod.merge(null), certificates: { 't:math-t02': '2025-01-05', 'k:100': '2025-05-01' } });
     expect(st().certificates).toEqual({ 'k:100': '2025-05-01' });
   });
+});
+it('принимает отрицательный вклад, отвергает ошибочный результат до изменения состояния',async()=>{
+  await st().init();
+  const d={...store.snapshotWithSync(),points:15,sync:meta({baseline:{points:-2}})};
+  st().applySynced(d);
+  const {validProgress}=await import('../electron/progress');
+  expect(validProgress(store.snapshotWithSync())).toBe(true);
+  expect(()=>st().applySynced({...d,points:-1})).toThrow();
+  expect(st().points).toBe(15);
+  store.useApp.setState({storage:'blocked'});
+  expect(()=>st().applySynced({...d,points:40})).toThrow();
+  expect(st().points).toBe(15);
 });

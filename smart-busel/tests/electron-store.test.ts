@@ -40,16 +40,16 @@ describe('файл прогресса на диске (electron/store.ts)', () =
   it('хранятся только 7 последних копий, самые старые удаляются', async () => {
     const { backupOnStart, writeJson } = await store();
     vi.useFakeTimers({ toFake: ['Date'] });
-    writeJson('data.json', { n: 0 });
+    writeJson('data.json', { points: 0 });
     for (let day = 1; day <= 10; day++) {
       vi.setSystemTime(new Date(`2026-03-${String(day).padStart(2, '0')}T10:00:00Z`));
-      writeJson('data.json', { n: day });
+      writeJson('data.json', { points: day });
       backupOnStart('data.json');
     }
     const files = fs.readdirSync(path.join(dir, 'backups')).sort();
     expect(files).toHaveLength(7);
-    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', files[0]), 'utf8')).n).toBe(4);
-    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', files[6]), 'utf8')).n).toBe(10);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', files[0]), 'utf8')).points).toBe(4);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'backups', files[6]), 'utf8')).points).toBe(10);
   });
   it('испорченный файл в копии не попадает: рабочие копии не вытесняются', async () => {
     const { backupOnStart, writeJson } = await store();
@@ -102,11 +102,11 @@ describe('загрузка прогресса с восстановлением 
     loadData('data.json');
     expect(readJson('data.json', null)).toEqual({ points: 40 });
   });
-  it('повреждён файл и рабочих копий нет — null, но испорченный файл не удаляется', async () => {
+  it('повреждение без копий блокирует запуск и оставляет оригинал', async () => {
     const { loadData } = await store();
     fs.writeFileSync(path.join(dir, 'data.json'), '{ x');
-    expect(loadData('data.json')).toBeNull();
-    expect(fs.readdirSync(dir).some((f) => f.startsWith('data.json.corrupt-'))).toBe(true);
+    expect(() => loadData('data.json')).toThrow();
+    expect(fs.readFileSync(path.join(dir, 'data.json'), 'utf8')).toBe('{ x');
   });
   it('в копиях есть испорченные: берётся самая свежая из рабочих', async () => {
     const { loadData } = await store();
@@ -118,4 +118,84 @@ describe('загрузка прогресса с восстановлением 
     fs.writeFileSync(path.join(dir, 'data.json'), '');
     expect(loadData('data.json')).toEqual({ points: 2 });
   });
+});
+
+describe('C-04.1 Windows', () => {
+  const progress = { points: 73, mistakes: [{ question: '2+2', subject: 'math', topicId: 'math-t01', date: '2026-12-27' }] };
+  it('при исчезновении файла восстанавливает копию вместе с историей', async () => {
+    const s = await store();
+    s.writeJson('data.json', progress);
+    s.backupOnStart('data.json');
+    fs.unlinkSync(path.join(dir, 'data.json'));
+    fs.writeFileSync(path.join(dir, 'backups/z-data.json'), '{"points":-1}');
+    expect(s.loadData('data.json')).toEqual(progress);
+    expect(s.readJson('data.json', null)).toEqual(progress);
+  });
+  it('после обрыва поднимает временный файл только если основной непригоден', async () => {
+    const s = await store();
+    s.writeJson('data.json', { points: 10 });
+    const p = path.join(dir, 'data.json');
+    fs.writeFileSync(p + '.tmp', JSON.stringify(progress));
+    expect(s.loadData('data.json')).toEqual({ points: 10 });
+    fs.unlinkSync(p);
+    expect(s.loadData('data.json')).toEqual(progress);
+    expect(s.readJson('data.json', null)).toEqual(progress);
+  });
+  it('отказ чтения не заменяет основной файл старой копией', async () => {
+    const s = await store();
+    s.writeJson('data.json', progress);
+    const mock = vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw Error('EACCES'); });
+    try { expect(() => s.loadData('data.json')).toThrow(); } finally { mock.mockRestore(); }
+    expect(s.readJson('data.json', null)).toEqual(progress);
+  });
+});
+
+it('при ошибке замены временный файл с единственной копией остаётся доступен', async () => {
+  const s = await store();
+  const name = path.join(dir, 'data.json.tmp');
+  fs.writeFileSync(name, '{"points":73}');
+  const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('EIO'); });
+  try { expect(() => s.loadData('data.json')).toThrow(); } finally { rename.mockRestore(); }
+  expect(fs.readFileSync(name, 'utf8')).toBe('{"points":73}');
+  expect(s.loadData('data.json')).toEqual({ points: 73 });
+});
+
+it('Windows при ENOSPC сохраняет 73 балла и историю до повтора', async () => {
+  const s = await store();
+  const profile = { points: 73, mistakes: [{ question: '2+2', subject: 'math', topicId: 'math-t01', date: '2026-12-27' }] };
+  s.writeJson('data.json', profile);
+  const write = vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+    throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' });
+  });
+  try { expect(() => s.writeJson('data.json', { ...profile, points: 88 })).toThrow('ENOSPC'); }
+  finally { write.mockRestore(); }
+  expect(s.loadData('data.json')).toEqual(profile);
+  s.writeJson('data.json', { ...profile, points: 88 });
+  expect(s.loadData('data.json')).toEqual({ ...profile, points: 88 });
+});
+
+it('Windows не записывает PIN в новые и корректно читаемые старые копии', async () => {
+  const s = await store();
+  const old = { points: 73, settings: { pin: '4321', pinChanged: true } };
+  fs.mkdirSync(path.join(dir,'backups'));
+  fs.writeFileSync(path.join(dir,'backups/old-data.json'), JSON.stringify(old));
+  s.writeJson('data.json', old);
+  s.backupOnStart('data.json');
+  expect(s.readJson('data.json', null)).toEqual(old);
+  expect(fs.readdirSync(path.join(dir,'backups'))).toEqual(['old-data.json']);
+  expect(s.readJson('backups/old-data.json', null)).toEqual(old);
+  s.writeJson('data.json',{schemaVersion:1,points:73,settings:{},daily:{},mistakes:[],topicResults:{},rewards:[]});
+  s.backupOnStart('data.json');
+  for (const f of fs.readdirSync(path.join(dir,'backups'))) {
+    expect(JSON.parse(fs.readFileSync(path.join(dir,'backups',f),'utf8')).settings).toEqual({});
+  }
+});
+
+it('профиль будущей версии не замещается старой рабочей копией', async () => {
+  const s = await store();
+  s.writeJson('data.json', {points:73});
+  s.backupOnStart('data.json');
+  s.writeJson('data.json', {points:90, schemaVersion:99});
+  expect(() => s.loadData('data.json')).toThrow();
+  expect(s.readJson('data.json', null)).toEqual({points:90, schemaVersion:99});
 });

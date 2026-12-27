@@ -73,7 +73,7 @@ describe('служба синхронизации (поддельное обла
 
   it('в облаке только шифр: ни имени, ни PIN, ни баллов открытым текстом', async () => {
     const cloud = fakeCloud();
-    const pc = device(cloud, { points: 777, settings: { ...merge(null).settings, name: 'Женя', pin: '4321' } });
+    const pc = device(cloud, { points: 777, settings: { ...merge(null).settings, name: 'Женя' } });
     await pc.svc.createFamily();
     // В документе — только номер формата, время и шифр; шифр — только из знаков base64.
     // (Короткие числа вроде «777» искать в шифре нельзя: случайные буквы и цифры иногда

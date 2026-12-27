@@ -3,6 +3,7 @@
  * хранение прогресса и секретов, сохранение файла копии, печать, кнопка «Назад», цвет системных панелей.
  * Модули Capacitor подгружаются только на Android, в программу для Windows они не попадают.
  */
+import { record } from '../../electron/pinRecord';
 import type { SyncSecrets, SecretStore } from '../sync/service';
 import { createFileStore, type MiniFs } from './fileStore';
 
@@ -24,39 +25,55 @@ function androidFs(): Promise<MiniFs> {
   fsPromise ??= (async () => {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
     const at = (path: string) => ({ path, directory: Directory.Data });
-    const exists = async (path: string) => { try { await Filesystem.stat(at(path)); return true; } catch { return false; } };
+    const missing = (e: unknown) => (e as { code?: string } | null)?.code === 'OS-PLUG-FILE-0008';
     return {
       read: async (path) => {
         try { return (await Filesystem.readFile({ ...at(path), encoding: Encoding.UTF8 })).data as string; }
-        catch (e) { if (await exists(path)) throw e; return null; } // файл есть, но не читается — не делаем вид, что его нет
+        catch (e) { if (!missing(e)) throw e; return null; } // файл есть, но не читается — не делаем вид, что его нет
       },
       write: async (path, data) => { await Filesystem.writeFile({ ...at(path), data, encoding: Encoding.UTF8, recursive: true }); },
       rename: async (from, to) => { await Filesystem.rename({ from, to, directory: Directory.Data, toDirectory: Directory.Data }); },
       remove: async (path) => { await Filesystem.deleteFile(at(path)); },
-      list: async (dir) => { try { return (await Filesystem.readdir(at(dir))).files.map((f) => f.name); } catch { return []; } },
+      list: async (dir) => { try { return (await Filesystem.readdir(at(dir))).files.map((f) => f.name); } catch (e) { if (!missing(e) || !dir) throw e; return []; } },
     };
   })();
   return fsPromise;
 }
 let androidStore: Promise<ReturnType<typeof createFileStore>> | null = null;
 function androidData() {
-  androidStore ??= (async () => {
-    const s = createFileStore(await androidFs());
-    await s.backupOnStart().catch(() => undefined);
-    return s;
-  })();
+  androidStore ??= androidFs().then(fs => createFileStore(fs)).catch(error => {
+    androidStore = null;
+    fsPromise = null;
+    throw error;
+  });
   return androidStore;
 }
 
 // ——— прогресс ———
-export async function loadData(): Promise<unknown> {
+export async function loadData(): Promise<{ data: unknown; recovered: boolean; backupFailed?: boolean }> {
   if (window.busel) return window.busel.load();
-  if (isAndroid()) return (await androidData()).load();
-  return JSON.parse(localStorage.getItem(LS_KEY) ?? 'null');
+  if (isAndroid()) {
+    const store = await androidData();
+    let recovered = false;
+    const data = await store.load(() => { recovered = true; });
+    if (data !== null) {
+      try { await store.backupOnStart(); }
+      catch { return { data, recovered, backupFailed: true }; }
+    }
+    return { data, recovered };
+  }
+  return { data: JSON.parse(localStorage.getItem(LS_KEY) ?? 'null'), recovered: false };
 }
-export function saveData(d: unknown): void {
-  if (window.busel) { void window.busel.save(d as never); return; }
-  if (isAndroid()) { void androidData().then((s) => s.save(d)); return; }
+export async function checkpoint(data: unknown): Promise<void> {
+  const text = JSON.stringify(data);
+  if (window.busel) return window.busel.checkpoint(text);
+  if (isAndroid()) return (await androidData()).checkpoint(text);
+  localStorage.setItem(LS_KEY + '-before-import', text);
+  if (localStorage.getItem(LS_KEY + '-before-import') !== text) throw Error('Checkpoint failed');
+}
+export async function saveData(d: unknown): Promise<void> {
+  if (window.busel) return window.busel.save(d as never);
+  if (isAndroid()) return (await androidData()).save(d);
   localStorage.setItem(LS_KEY, JSON.stringify(d));
 }
 
@@ -201,3 +218,46 @@ export function applySystemTheme(setting: string, dark: boolean): void {
     SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => undefined));
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b1020' : '#f4f6fc');
 }
+
+// Отдельно от прогресса, экспорта, семейного кода и папки backups.
+const pinPath = 'parent-pin.json';
+export const pinVault = {
+  async read(): Promise<string | null> {
+    if (window.busel) return window.busel.pinRead();
+    if (!isAndroid()) return localStorage.getItem(LS_KEY + '-parent');
+    const fs = await androidFs();
+    const text = await fs.read(pinPath);
+    if (text !== null) return text;
+    let interrupted = false;
+    for (const suffix of ['.tmp', '.old']) {
+      const path = pinPath + suffix;
+      const candidate = await fs.read(path);
+      if (candidate === null) continue;
+      interrupted = true;
+      try { record.parse(JSON.parse(candidate)); } catch { continue; }
+      await fs.rename(path, pinPath);
+      if (await fs.read(pinPath) !== candidate) throw Error('PIN recovery failed');
+      return candidate;
+    }
+    if (interrupted) throw Error('Interrupted PIN write');
+    return null;
+  },
+  async write(text: string): Promise<void> {
+    if (window.busel) return window.busel.pinWrite(text);
+    if (!isAndroid()) { localStorage.setItem(LS_KEY + '-parent', text); return; }
+    const fs = await androidFs();
+    const tmp = pinPath + '.tmp';
+    const old = pinPath + '.old';
+    await fs.write(tmp, text);
+    if (await fs.read(tmp) !== text) throw Error('Incomplete PIN record');
+    try { await fs.rename(tmp, pinPath); }
+    catch (error) {
+      if (await fs.read(pinPath) === null) throw error;
+      if (await fs.read(old) !== null) await fs.remove(old);
+      await fs.rename(pinPath, old);
+      try { await fs.rename(tmp, pinPath); }
+      catch (failure) { await fs.rename(old, pinPath); throw failure; }
+      await fs.remove(old);
+    }
+  },
+};

@@ -22,8 +22,10 @@ export function newRewards(
   now: Date = new Date(),
   base: RewardBase = ZERO,
 ): Reward[] {
+  if (!Number.isSafeInteger(threshold) || threshold < 10 || !Number.isSafeInteger(totalPoints)) return [];
   const reached = base.count + Math.floor(Math.max(0, totalPoints - base.points) / threshold);
   const created = existing.length;
+  if (!Number.isSafeInteger(reached) || reached - created > 10000) return [];
   const out: Reward[] = [];
   for (let i = created + 1; i <= reached; i++) {
     const points = base.points + (i - base.count) * threshold;

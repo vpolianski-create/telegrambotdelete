@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
 import path from 'node:path';
-import { backupOnStart, loadData, writeJson } from './store';
+import { readPin, writePin } from './pin';
+import { checkpoint, backupOnStart, loadData, writeJson, readJson } from './store';
 import { getSecret, setSecret } from './secret';
 import { startAutoUpdate } from './updater';
 
@@ -33,10 +34,20 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  backupOnStart(DATA);
-  // тема известна ещё до открытия окна — берём её из сохранённых настроек
-  applyTheme(loadData<{ settings?: { theme?: unknown } }>(DATA)?.settings?.theme);
-  ipcMain.handle('data:load', () => loadData<unknown>(DATA));
+  // Для темы достаточно чтения. Восстановление выполняется один раз при загрузке из UI.
+  applyTheme(readJson<{ settings?: { theme?: unknown } } | null>(DATA, null)?.settings?.theme);
+  ipcMain.handle('data:load', () => {
+    let recovered = false;
+    const data = loadData<unknown>(DATA, () => { recovered = true; });
+    if (data !== null) {
+      try { backupOnStart(DATA); }
+      catch { return { data, recovered, backupFailed: true }; }
+    }
+    return { data, recovered };
+  });
+  ipcMain.handle('pin:read', () => readPin());
+  ipcMain.handle('pin:write', (_e, text: string) => writePin(text));
+  ipcMain.handle('data:checkpoint', (_e, text: string) => checkpoint(text));
   ipcMain.handle('data:save', (_e, data: unknown) => writeJson(DATA, data));
   ipcMain.on('theme:set', (_e, theme: unknown) => applyTheme(theme));
   ipcMain.handle('secret:get', () => getSecret());

@@ -1,3 +1,5 @@
+import { parentPin } from './parentPin';
+import { publicSettings, SCHEMA_VERSION, validProgress } from '../../electron/progress';
 import { TEST_BUILD } from '../buildProfile';
 import { create } from 'zustand';
 import { allTopics, learnSubjects } from '../content/loader';
@@ -14,12 +16,10 @@ import { afterReview, WARMUP_BONUS } from '../engine/warmup';
 import type { ThemeSetting } from '../engine/theme';
 import { DEFAULT_REWARD_TEXT, DEFAULT_THRESHOLD, newRewards, type Reward, type RewardBase } from '../engine/rewards';
 import { changedStamps, mistakeKey, withoutSync, type SyncMeta } from '../sync/merge';
-import { loadData, saveData } from '../platform';
+import { checkpoint, loadData, saveData } from '../platform';
 
 export interface Settings {
   name: string;
-  pin: string;
-  pinChanged: boolean;
   rewardThreshold: number;
   rewardTexts: Record<string, string>; // "100" -> "1 час игры на компьютере"
   dailyGoal: number; // заданий в день
@@ -47,6 +47,7 @@ export interface Toast { icon: string; title: string; text: string }
 export interface Mistake { subject: string; topicId: string; question: string; date: string; taskId?: string; entry?: GeneratorRef }
 
 export interface Data {
+  schemaVersion?: number;
   points: number;
   rewards: Reward[];
   rewardBase?: RewardBase; // с какого момента считается текущий порог награды (меняется вместе с порогом)
@@ -77,7 +78,7 @@ const initial: Data = {
   points: 0, rewards: [], celebrated: [], topicResults: {}, daily: {}, subjectStats: {},
   mistakes: [], leitner: {}, badges: [], albumCards: [], stickers: [], chestAccessories: [], records: {}, opened: [], plan: { date: '', topics: [] }, certificates: {}, fixedMistakes: 0, levelSeen: 1, lastTopic: null,
   settings: {
-    name: TEST_BUILD ? 'Тест' : 'Женя', pin: '0000', pinChanged: false,
+    name: TEST_BUILD ? 'Тест' : 'Женя',
     rewardThreshold: DEFAULT_THRESHOLD, rewardTexts: {},
     dailyGoal: 10, dailyLimitMin: 0, breakEveryMin: 30,
     theme: 'system', fontScale: 1, sound: true, vibration: true, accessory: '',
@@ -87,7 +88,10 @@ const initial: Data = {
 declare global {
   interface Window {
     busel?: {
-      load(): Promise<Data | null>; save(d: Data): Promise<void>; setTheme?(theme: string): void;
+      pinRead(): Promise<string | null>;
+      pinWrite(text: string): Promise<void>;
+      checkpoint(text: string): Promise<void>;
+      load(): Promise<{ data: Data | null; recovered: boolean }>; save(d: Data): Promise<void>; setTheme?(theme: string): void;
       /** Секреты синхронизации, зашифрованные средствами Windows. */
       secretGet?(): Promise<string | null>; secretSet?(value: string | null): Promise<void>;
       /** Открыть ссылку на скачивание новой версии в браузере (только страница выпусков GitHub). */
@@ -115,6 +119,8 @@ export function resetRewrittenTopics(d: Data): Data {
   return {
     ...d,
     topicResults: Object.fromEntries(Object.entries(d.topicResults).filter(([id]) => !isOld(id))),
+    daily: Object.fromEntries(Object.entries(d.daily).map(([date, day]) =>
+      [date, day.topicIds ? { ...day, topicIds: day.topicIds.filter(id => !isOld(id)) } : day])),
     opened: d.opened.filter((id) => !isOld(id)),
     plan: { ...d.plan, topics: d.plan.topics.filter((id) => !isOld(id)) },
     albumCards: d.albumCards.filter((id) => !isOld(id)),
@@ -124,22 +130,12 @@ export function resetRewrittenTopics(d: Data): Data {
   };
 }
 
-/** keepAllProgress: при импорте копии из файла ничего не сбрасываем — родитель сам выбрал эти данные. */
-export function merge(raw: Partial<Data> | null, keepAllProgress = false): Data {
-  const d: Data = { ...initial, ...(raw ?? {}), settings: { ...initial.settings, ...(raw?.settings ?? {}) } };
-  const r = raw && !keepAllProgress && (raw.contentRev ?? 0) < CONTENT_REV ? resetRewrittenTopics(d) : d;
+/** Импорт и обычная загрузка проходят одни и те же миграции. */
+export function merge(raw: Partial<Data> | null): Data {
+  const d: Data = { ...initial, ...(raw ?? {}), settings: publicSettings({ ...initial.settings, ...(raw?.settings ?? {}) }) };
+  const r = raw && (raw.contentRev ?? 0) < CONTENT_REV ? resetRewrittenTopics(d) : d;
   // грамоты по прежним правилам удаляются (решение родителя, v1.10.0)
-  return { ...r, certificates: keepCertificates(r.certificates, r.topicResults, learnSubjects), contentRev: CONTENT_REV };
-}
-
-async function load(): Promise<Data> {
-  try {
-    return merge((await loadData()) as Partial<Data> | null);
-  } catch { return initial; /* повреждённый файл — копия лежит в папке backups */ }
-}
-
-function persist(d: Data) {
-  saveData(d);
+  return { ...r, schemaVersion: SCHEMA_VERSION, certificates: keepCertificates(r.certificates, r.topicResults, learnSubjects), contentRev: CONTENT_REV };
 }
 
 export interface AnswerInfo {
@@ -154,6 +150,11 @@ export interface AnswerInfo {
 
 interface Store extends Data {
   ready: boolean;
+  pinChanged: boolean;
+  pinUnavailable: boolean;
+  changePin(pin: string): Promise<void>;
+  storage: 'loading' | 'blocked' | 'idle' | 'unsaved';
+  retrySave(): Promise<void>;
   toasts: Toast[]; // всплывающие сообщения (значки, задания дня, карточки); не сохраняются
   init(): Promise<void>;
   /** Возвращает начисленные баллы (вместе с бонусом за дневную цель). */
@@ -182,7 +183,7 @@ interface Store extends Data {
   markCelebrated(id: string): void;
   giveReward(id: string): void;
   updateSettings(p: Partial<Settings>): void;
-  importData(raw: unknown): void;
+  importData: (raw: unknown) => Promise<void>;
   /** Включить/выключить синхронизацию на этом устройстве (служебные сведения). */
   setSync(meta: SyncMeta | undefined): void;
   /** Поставить общий прогресс, собранный с нескольких устройств (см. src/sync/merge.ts). */
@@ -190,11 +191,11 @@ interface Store extends Data {
 }
 
 const dataOf = (s: Data): Data => ({
-  points: s.points, rewards: s.rewards, rewardBase: s.rewardBase, celebrated: s.celebrated, topicResults: s.topicResults,
+  schemaVersion: SCHEMA_VERSION, points: s.points, rewards: s.rewards, rewardBase: s.rewardBase, celebrated: s.celebrated, topicResults: s.topicResults,
   daily: s.daily, subjectStats: s.subjectStats, mistakes: s.mistakes, leitner: s.leitner,
   badges: s.badges, albumCards: s.albumCards, stickers: s.stickers, chestAccessories: s.chestAccessories, records: s.records,
   opened: s.opened, plan: s.plan, certificates: s.certificates, fixedMistakes: s.fixedMistakes,
-  levelSeen: s.levelSeen, contentRev: s.contentRev, lastTopic: s.lastTopic, settings: s.settings,
+  levelSeen: s.levelSeen, contentRev: s.contentRev, lastTopic: s.lastTopic, settings: publicSettings(s.settings),
   ...(s.sync ? { sync: s.sync } : {}),
 });
 
@@ -206,8 +207,24 @@ function withPoints(s: Data, n: number): Pick<Data, 'points' | 'rewards'> {
 }
 
 export const useApp = create<Store>((set, get) => {
+  let revision = 0;
+  let loading = false;
+  let importing = false;
+  const persist = async () => {
+    if (get().storage === 'loading' || get().storage === 'blocked') return;
+    const current = ++revision;
+    try {
+      const data = dataOf(get());
+      if (!validProgress(data)) throw Error('Invalid progress');
+      await saveData(data);
+      if (revision === current && get().storage === 'unsaved') set({ storage: 'idle' });
+    } catch {
+      if (revision === current) set({ storage: 'unsaved' });
+    }
+  };
   const day = (s: Data, date = todayStr()): DayLog => ({ ...emptyDay(), ...s.daily[date] });
   const commit = (p: Partial<Data>, extraBadges: string[] = []) => {
+    if (importing || get().storage === 'blocked' || get().storage === 'loading') return;
     const before = dataOf(get());
     set(p);
     const s = get();
@@ -244,16 +261,49 @@ export const useApp = create<Store>((set, get) => {
       const stamps = changedStamps(before, dataOf(get()), Date.now(), sync.stamps);
       if (stamps !== sync.stamps) set({ sync: { ...sync, stamps } });
     }
-    persist(dataOf(get()));
+    void persist();
   };
 
   return {
     ...initial,
     ready: false,
+    pinChanged: false,
+    pinUnavailable: false,
+    async changePin(pin) {
+      await parentPin.change(pin);
+      set({ pinChanged: true });
+    },
     toasts: [],
+    storage: 'loading',
+    retrySave: persist,
     async init() {
-      set({ ...(await load()), ready: true });
-      commit(withPoints(get(), 0)); // дозаписать награды, если порог изменили
+      if (loading || get().ready) return;
+      loading = true;
+      ++revision;
+      set({ storage: 'loading' });
+      try {
+        const { data, recovered, backupFailed } = await loadData();
+        if (data !== null && !validProgress(data)) throw Error('Invalid progress');
+        const profile = merge(data as Partial<Data> | null);
+        const source = data as { schemaVersion?: number; settings?: { pin?: string } } | null;
+        const bound = source?.schemaVersion !== undefined || (recovered && !source?.settings?.pin);
+        const pinChanged = await parentPin.init(source?.settings?.pin, bound).catch(error => {
+          // До переноса нельзя затирать старый PIN. При сбое отдельного хранилища
+          // после переноса оставляем занятия доступными, родительский вход закрыт.
+          if (!bound || source?.settings?.pin) throw error;
+          return null;
+        });
+        set({ ...dataOf(profile), pinChanged: pinChanged === true, pinUnavailable: pinChanged === null, ready: true, storage: 'idle',
+          toasts: [
+            ...(recovered ? [{ icon: '✓', title: 'Прогресс восстановлен', text: 'Проверь последние результаты.' }] : []),
+            ...(backupFailed ? [{ icon: '!', title: 'Ошибка резервного копирования', text: 'Проверьте свободное место на устройстве.' }] : []),
+          ] });
+        commit(withPoints(get(), 0));
+      } catch {
+        set({ ready: false, storage: 'blocked' });
+      } finally {
+        loading = false;
+      }
     },
 
     recordAnswer(a) {
@@ -410,25 +460,39 @@ export const useApp = create<Store>((set, get) => {
     updateSettings(p) {
       const cur = get();
       // новый порог действует только вперёд: отсчёт начинается с текущих баллов
+      if (!validProgress({ ...dataOf(cur), settings: { ...cur.settings, ...p } })) return;
       const thresholdChanged = p.rewardThreshold !== undefined && p.rewardThreshold !== cur.settings.rewardThreshold;
       commit({
-        settings: { ...cur.settings, ...p },
+        settings: publicSettings({ ...cur.settings, ...p }),
         ...(thresholdChanged ? { rewardBase: { points: cur.points, count: cur.rewards.length } } : {}),
       });
       commit(withPoints(get(), 0));
     },
-    importData(raw) {
+    async importData(raw) {
       if (TEST_BUILD) throw new Error('TEST: import disabled');
-      // копия из файла: сведения о синхронизации (если были) не берём — иначе прогресс мог бы удвоиться
-      const { sync: _ignored, ...rest } = (raw ?? {}) as Partial<Data>;
-      void _ignored;
-      commit({ ...merge(rest, true), sync: undefined });
+      if (importing || loading || get().storage !== 'idle' || !validProgress(raw)) throw Error('Invalid import');
+      const { sync: _ignored, ...rest } = raw as Partial<Data>;
+      const next = dataOf(merge(rest));
+      if (!validProgress(next)) throw Error('Invalid migration');
+      const previous = dataOf(get());
+      if (!validProgress(previous)) throw Error('Invalid checkpoint');
+      importing = true;
+      try {
+        await checkpoint(previous);
+        await saveData(next);
+        ++revision;
+        set({ ...next, sync: undefined, rewardBase: next.rewardBase, toasts: [], storage: 'idle' });
+      } finally {
+        importing = false;
+      }
     },
     setSync(meta) {
       commit({ sync: meta });
     },
     applySynced(d) {
-      set({ ...d });
+      if (importing || loading || get().storage !== 'idle' || !validProgress(d) ||
+          d.schemaVersion !== SCHEMA_VERSION || !validProgress(dataOf(d))) throw Error('Invalid sync state');
+      set({ ...dataOf(d) });
       commit(withPoints(get(), 0)); // дозаписать награды, значки, грамоты по общему счёту
     },
   };

@@ -2,6 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('busel', {
   load: () => ipcRenderer.invoke('data:load'),
+  pinRead: () => ipcRenderer.invoke('pin:read'),
+  pinWrite: (text: string) => ipcRenderer.invoke('pin:write', text),
+  checkpoint: (text: string) => ipcRenderer.invoke('data:checkpoint', text),
   save: (data: unknown) => ipcRenderer.invoke('data:save', data),
   setTheme: (theme: string) => ipcRenderer.send('theme:set', theme),
   secretGet: () => ipcRenderer.invoke('secret:get'),
