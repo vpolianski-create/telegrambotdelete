@@ -64,6 +64,9 @@ jobs:
           cache: gradle
       - run: npm ci
       - run: npm run validate-content
+      - name: Restore generated review report in disposable Windows checkout
+        if: runner.os == 'Windows'
+        run: git restore --source=HEAD --worktree -- CONTENT_REVIEW.md
       - run: npm test
       - run: node scripts/prepare-test-build.mjs
         env:
