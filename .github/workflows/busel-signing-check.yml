@@ -1,0 +1,63 @@
+name: Busel one-time Android certificate check
+on:
+  push:
+    branches: ['develop/signing-check']
+    paths: ['.github/workflows/busel-signing-check.yml']
+permissions: {}
+jobs:
+  proof:
+    if: github.repository == 'vpolianski-create/telegrambotdelete' && github.actor == 'vpolianski-create' && github.run_attempt == 1 && github.event.before == 'bfc21a5902db5fff74e48a2f615655057da486cf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify release certificate and random challenge in memory
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SP: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          AL: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KP: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          ulimit -c 0
+          cd "$RUNNER_TEMP"
+          cat > Check.java <<'JAVA'
+          import java.io.*;
+          import java.security.*;
+          import java.util.*;
+          class Check {
+            static String env(String name) {
+              String s = System.getenv(name);
+              if (s == null || s.isEmpty()) throw new IllegalArgumentException();
+              return s;
+            }
+            public static void main(String[] args) {
+              try {
+                byte[] bytes = Base64.getDecoder().decode(env("KS").replaceAll("\\s",""));
+                KeyStore store = KeyStore.getInstance("JKS");
+                store.load(new ByteArrayInputStream(bytes),env("SP").toCharArray());
+                String alias = env("AL");
+                var cert = (java.security.cert.X509Certificate)store.getCertificate(alias);
+                cert.checkValidity();
+                String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+                if (!hash.equals("a02f30764360b0795985a4b0cfa6240f6e6acbcefff85ecf1ec6a999b2282a81")) throw new GeneralSecurityException();
+                var key = (PrivateKey)store.getKey(alias,env("KP").toCharArray());
+                byte[] challenge = new byte[64];
+                new SecureRandom().nextBytes(challenge);
+                var s = Signature.getInstance("SHA256withRSA");
+                s.initSign(key);
+                s.update(challenge);
+                byte[] result = s.sign();
+                s.initVerify(cert);
+                s.update(challenge);
+                if (!s.verify(result)) throw new GeneralSecurityException();
+                System.out.println("PASS certificate and signing");
+              } catch(Exception e) {
+                System.err.println("FAIL signing check");
+                System.exit(1);
+              }
+            }
+          }
+          JAVA
+          "$JAVA_HOME_21_X64/bin/java" Check.java
