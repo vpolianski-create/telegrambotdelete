@@ -2,18 +2,38 @@ name: Build Smart Busel installer
 
 on:
   push:
-    branches: ["**", "!backup/**", "!develop/**"]
+    branches: ["main"]
     tags: ["busel-v*"]
     paths: ["smart-busel/**", ".github/workflows/build-busel.yml"]
-  workflow_dispatch: {}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  source:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && !github.event.deleted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/busel-v'))
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate stable tag and accepted history
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version smart-busel/package.json)
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "busel-v$version"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          test "$(git rev-parse refs/remotes/origin/main)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
   # ——— Windows: установщик .exe ———
   build:
-    if: "!startsWith(github.ref, 'refs/heads/develop/') && !startsWith(github.ref, 'refs/heads/backup/')"
+    needs: source
     runs-on: windows-latest
     # обычно 2–3 минуты; если машина GitHub зависнет, сборка оборвётся через 20 минут, а не через часы
     timeout-minutes: 20
@@ -22,16 +42,17 @@ jobs:
         working-directory: smart-busel
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: smart-busel/package-lock.json
       - run: npm ci
       - run: npm run validate-content
       - run: npm test
       - run: npm run dist
       - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
         with:
           name: umny-busel-installer
           # latest.yml — для автообновления на Windows (версия, имя файла и контрольная сумма SHA-512)
@@ -42,7 +63,7 @@ jobs:
 
   # ——— Android: APK (установить на телефон) и AAB (для Google Play) ———
   android:
-    if: "!startsWith(github.ref, 'refs/heads/develop/') && !startsWith(github.ref, 'refs/heads/backup/')"
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -50,99 +71,160 @@ jobs:
         working-directory: smart-busel
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: smart-busel/package-lock.json
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-          cache: gradle
       - run: npm ci
       - run: npm test
       - run: npm run build
       - run: npx cap sync android
-      # Ключ подписи хранится только в секретах репозитория (Settings → Secrets and variables → Actions).
-      # Без ключа собирается пробная версия: её можно поставить, но обновлять потом придётся с удалением.
-      - id: key
-        shell: bash
+      - run: ./gradlew --no-daemon assembleRelease
+        working-directory: smart-busel/android
+
+  signed:
+    needs: [build, android]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    environment: busel-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: smart-busel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Check trusted certificate fingerprint
+        env:
+          EXPECTED: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-fA-F]{64}$ ]] || { echo 'Set ANDROID_RELEASE_CERT_SHA256 to 64 hex digits'; exit 1; }
+      - name: Prepare signing material
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/busel-release.jks"
-            echo "file=$RUNNER_TEMP/busel-release.jks" >> "$GITHUB_OUTPUT"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Нет секрета ANDROID_KEYSTORE_BASE64 — собирается пробная (debug) версия APK. Инструкция: README_ДЛЯ_РОДИТЕЛЯ.md, раздел «Android»."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
+          set -euo pipefail
+          umask 077
+          test -n "$KEYSTORE_BASE64"
+          printf %s "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$RUNNER_TEMP/busel-release.jks"
+          test -s "$RUNNER_TEMP/busel-release.jks"
       - name: Signed release build
-        if: steps.key.outputs.signed == 'true'
         working-directory: smart-busel/android
         env:
-          ANDROID_KEYSTORE_FILE: ${{ steps.key.outputs.file }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/busel-release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease bundleRelease
-      - name: Test (debug) build
-        if: steps.key.outputs.signed != 'true'
-        working-directory: smart-busel/android
-        run: ./gradlew --no-daemon assembleDebug
-      - name: Collect files
-        shell: bash
         run: |
-          version=$(node -p "require('./package.json').version")
-          mkdir -p release-android
-          if [ "${{ steps.key.outputs.signed }}" = "true" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk "release-android/Umny-Busel-$version.apk"
-            cp android/app/build/outputs/bundle/release/app-release.aab "release-android/Umny-Busel-$version.aab"
-          else
-            cp android/app/build/outputs/apk/debug/app-debug.apk "release-android/Umny-Busel-$version-test.apk"
-          fi
-          rm -f "$RUNNER_TEMP/busel-release.jks"
-          ls -la release-android
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          ./gradlew --no-daemon assembleRelease bundleRelease
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/busel-release.jks"
+      - name: Verify signed APK and bundle
+        env:
+          EXPECTED: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          v=${GITHUB_REF_NAME#busel-v}
+          aab=android/app/build/outputs/bundle/release/app-release.aab
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -x "$signer"
+          aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
+          test -x "$aapt"
+          "$aapt" dump badging "$apk" > badging.txt
+          grep -F "package: name='by.smartbusel.app'" badging.txt | grep -F "versionName='$v'"
+          "$signer" verify --print-certs "$apk" > certs.txt
+          grep -F 'Signer #1 certificate DN:' certs.txt
+          if grep -Eiq 'CN[[:space:]]*=[[:space:]]*Android Debug' certs.txt; then exit 1; fi
+          test "$(grep -c 'certificate SHA-256 digest:' certs.txt)" = 1
+          digest=$(awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}' certs.txt)
+          [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]]
+          test "${digest,,}" = "${EXPECTED,,}"
+          jarsigner -J-Duser.language=en -verify "$aab" > bundle-verify.txt 2>&1
+          grep -Fx 'jar verified.' bundle-verify.txt
+          if grep -Eiq 'unsigned entries|has expired|expired certificate|not yet valid|not valid until' bundle-verify.txt; then exit 1; fi
+          keytool -J-Duser.language=en -printcert -jarfile "$aab" > bundle-cert.txt
+          test "$(grep -Ec '^Signer #[0-9]+:' bundle-cert.txt)" = 1
+          test "$(grep -Ec '^[[:space:]]*SHA256:' bundle-cert.txt)" = 1
+          bundle_digest=$(awk '/^[[:space:]]*SHA256:/ {print $2}' bundle-cert.txt | tr -d ':')
+          test "${EXPECTED,,}" = "${bundle_digest,,}"
+          mkdir release-android
+          cp "$apk" "release-android/Umny-Busel-$v.apk"
+          cp "$aab" "release-android/Umny-Busel-$v.aab"
       - uses: actions/upload-artifact@v4
         with:
           name: umny-busel-android
           path: smart-busel/release-android/*
+          if-no-files-found: error
 
-  # ——— Выпуск на странице Releases: установщик для Windows и APK для Android ———
-  # При слиянии в main: если выпуска busel-vX.Y.Z (версия из package.json) ещё нет — он создаётся;
-  # если есть, но в нём не хватает файла (например, APK — ключ подписи добавили позже), файл дописывается.
-  # Уже выложенные файлы не заменяются. Выпуск вручную по метке busel-v* работает так же.
   release:
-    needs: [build, android]
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/busel-v')
-    runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: [build, signed]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    environment: busel-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: out
-          merge-multiple: true
-      - shell: bash
-        env:
+      - name: Validate Windows update metadata before release
+        run: |
+          set -euo pipefail
+          python3 - <<'PYMETA'
+          import base64, hashlib, os, pathlib, re
+          version = os.environ['GITHUB_REF_NAME'].removeprefix('busel-v')
+          folder = pathlib.Path('out/umny-busel-installer')
+          exe = folder / ('Umny-Busel-Setup-' + version + '.exe')
+          digest = base64.b64encode(hashlib.sha512(exe.read_bytes()).digest()).decode()
+          # Accept only the single-installer electron-builder layout. Reject unknown or duplicate fields.
+          lines = (folder / 'latest.yml').read_text(encoding='utf-8-sig').splitlines()
+          expected = {f'version: {version}', f'path: {exe.name}', f'sha512: {digest}'}
+          fields = {f'url: {exe.name}', f'sha512: {digest}', f'size: {exe.stat().st_size}'}
+          i = lines.index('files:')
+          nested = lines[i+1:i+4]
+          if len(nested) != 3 or not nested[0].startswith('  - ') or not all(x.startswith('    ') for x in nested[1:]):
+              raise SystemExit('Unexpected files layout')
+          if {x[4:] for x in nested} != fields:
+              raise SystemExit('Installer file entry mismatch')
+          top = lines[:i] + lines[i+4:]
+          for line in top:
+              if re.fullmatch(r"releaseDate: '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z'", line):
+                  expected.add(line)
+                  break
+          if len(top) != len(expected) or set(top) != expected:
+              raise SystemExit('Unexpected latest.yml layout or installer mismatch')
+          PYMETA
+      - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(node -p "require('./smart-busel/package.json').version")
-          tag="busel-v$version"
-          # в выпуск — только установщик и подписанный APK (пробную версию и AAB людям не раздаём)
-          rm -f out/*-test.apk out/*.aab
-          ls -la out
-          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "Выпуска $tag ещё нет — создаётся."
-            gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Умный Бусел $version" \
-              --notes "Что нового — в файле smart-busel/README_ДЛЯ_РОДИТЕЛЯ.md, раздел «Что нового в версии $version». Windows — Umny-Busel-Setup-$version.exe, Android — Umny-Busel-$version.apk."
-          else
-            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-            for f in out/*; do
-              name=$(basename "$f")
-              if echo "$have" | grep -qxF "$name"; then echo "Уже есть: $name"; else echo "Дописывается: $name"; gh release upload "$tag" "$f" --repo "$GITHUB_REPOSITORY"; fi
-            done
-          fi
+          set -euo pipefail
+          v=${GITHUB_REF_NAME#busel-v}
+          files=("out/umny-busel-installer/Umny-Busel-Setup-$v.exe"
+                 out/umny-busel-installer/latest.yml "out/umny-busel-android/Umny-Busel-$v.apk")
+          for file in "${files[@]}"; do test -s "$file"; done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --draft \
+            --repo "$GITHUB_REPOSITORY" --title "Умный Бусел $v" --notes "Что нового — https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/smart-busel/README_ДЛЯ_РОДИТЕЛЯ.md · Windows — Umny-Busel-Setup-$v.exe · Android — Umny-Busel-$v.apk."
