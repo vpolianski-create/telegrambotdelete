@@ -100,7 +100,16 @@ jobs:
           npm run build
           npx cap sync android
           cd android
-          ./gradlew --no-daemon assembleDebug
+          debug_store="$RUNNER_TEMP/busel-test.jks"
+          test ! -e "$debug_store"
+          trap 'rm -f -- "$debug_store"' EXIT
+          keytool -genkeypair -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Android Debug,O=Android,C=US" -storetype JKS -keystore "$debug_store" -storepass android -keypass android
+          keytool -exportcert -keystore "$debug_store" -storepass android -alias androiddebugkey -file "$RUNNER_TEMP/busel-test.der"
+          ./gradlew --no-daemon assembleDebug \
+            -Pandroid.injected.signing.store.file="$debug_store" \
+            -Pandroid.injected.signing.store.password=android \
+            -Pandroid.injected.signing.key.alias=androiddebugkey \
+            -Pandroid.injected.signing.key.password=android
       - name: Verify Android isolation
         if: runner.os == 'Linux'
         shell: bash
@@ -120,10 +129,11 @@ jobs:
           grep -F "application-label:'Умный Бусел TEST'" test-badging.txt
           signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
           test -x "$signer"
-          "$signer" verify --print-certs "$apk" > signer.txt
-          keytool -exportcert -keystore "${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore" -storepass android -alias androiddebugkey > debug.der
-          grep -Fx "Signer #1 certificate SHA-256 digest: $(sha256sum debug.der | cut -d' ' -f1)" signer.txt
-          test "$(grep -c 'certificate SHA-256 digest:' signer.txt)" = 1
+          "$signer" verify --print-certs "$apk" | tee signer.txt
+          expected=$(sha256sum "$RUNNER_TEMP/busel-test.der" | cut -d' ' -f1)
+          test "$expected" != a02f30764360b0795985a4b0cfa6240f6e6acbcefff85ecf1ec6a999b2282a81
+          actual=$(awk '/^Signer #[0-9]+ certificate( #[0-9]+)? SHA-256 digest:/ {print tolower($NF)}' signer.txt)
+          test "$actual" = "$expected"
           extracted=$(mktemp -d)
           trap 'rm -rf -- "$extracted"' EXIT
           unzip -oq "$apk" 'assets/public/*' -d "$extracted"
