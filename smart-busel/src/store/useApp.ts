@@ -1,3 +1,4 @@
+import { TEST_BUILD } from '../buildProfile';
 import { create } from 'zustand';
 import { allTopics, learnSubjects } from '../content/loader';
 import { BADGES, computedBadges } from '../engine/badges';
@@ -76,7 +77,7 @@ const initial: Data = {
   points: 0, rewards: [], celebrated: [], topicResults: {}, daily: {}, subjectStats: {},
   mistakes: [], leitner: {}, badges: [], albumCards: [], stickers: [], chestAccessories: [], records: {}, opened: [], plan: { date: '', topics: [] }, certificates: {}, fixedMistakes: 0, levelSeen: 1, lastTopic: null,
   settings: {
-    name: 'Женя', pin: '0000', pinChanged: false,
+    name: TEST_BUILD ? 'Тест' : 'Женя', pin: '0000', pinChanged: false,
     rewardThreshold: DEFAULT_THRESHOLD, rewardTexts: {},
     dailyGoal: 10, dailyLimitMin: 0, breakEveryMin: 30,
     theme: 'system', fontScale: 1, sound: true, vibration: true, accessory: '',
@@ -417,6 +418,7 @@ export const useApp = create<Store>((set, get) => {
       commit(withPoints(get(), 0));
     },
     importData(raw) {
+      if (TEST_BUILD) throw new Error('TEST: import disabled');
       // копия из файла: сведения о синхронизации (если были) не берём — иначе прогресс мог бы удвоиться
       const { sync: _ignored, ...rest } = (raw ?? {}) as Partial<Data>;
       void _ignored;

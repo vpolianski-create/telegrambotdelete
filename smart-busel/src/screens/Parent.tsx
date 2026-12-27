@@ -1,3 +1,4 @@
+import { TEST_BUILD } from '../buildProfile';
 import { useEffect, useState } from 'react';
 import { interceptBack, isAndroid, openDownload, printPage, saveTextFile } from '../platform';
 import { useAutoUpdate } from '../update/auto';
@@ -270,10 +271,10 @@ function Backup() {
   const store = useApp();
   const [msg, setMsg] = useState('');
   const exportData = () => {
-    void saveTextFile(`umny-busel-${todayStr()}.json`, JSON.stringify(snapshot(), null, 2)).catch(() => setMsg('Не получилось сохранить файл'));
+    void saveTextFile(`${TEST_BUILD ? 'busel-test-' : 'umny-busel-'}${todayStr()}.json`, JSON.stringify(snapshot(), null, 2)).catch(() => setMsg('Не получилось сохранить файл'));
   };
   const importData = async (f: File | undefined) => {
-    if (!f) return;
+    if (TEST_BUILD || !f) return;
     if (await syncService.enabled()) { setMsg('Сначала отключите синхронизацию (раздел «Синхронизация»), потом загрузите копию.'); return; }
     try {
       const raw = JSON.parse(await f.text());
@@ -287,9 +288,13 @@ function Backup() {
       <p className="mb-3 text-sm text-mute">Копия также создаётся автоматически при каждом запуске приложения.</p>
       <div className="flex flex-wrap items-center gap-3">
         <button onClick={exportData} className="rounded-xl2 bg-brand px-5 text-onbrand">Сохранить в файл</button>
-        <label className="cursor-pointer rounded-xl2 bg-soft px-5 py-3">Загрузить из файла
-          <input type="file" accept=".json" className="hidden" onChange={(e) => void importData(e.target.files?.[0])} />
-        </label>
+        {TEST_BUILD ? (
+          <button disabled className="rounded-xl2 bg-soft px-5 py-3">Импорт отключён в TEST</button>
+        ) : (
+          <label className="cursor-pointer rounded-xl2 bg-soft px-5 py-3">Загрузить из файла
+            <input type="file" accept=".json" className="hidden" onChange={(e) => void importData(e.target.files?.[0])} />
+          </label>
+        )}
         {msg && <span className="font-bold">{msg}</span>}
       </div>
     </Card>

@@ -95,8 +95,10 @@ jobs:
           path: smart-busel/release-test/*TEST*.exe
           if-no-files-found: error
       - name: Android isolated debug APK
+        shell: bash
         if: runner.os == 'Linux'
         run: |
+          set -euo pipefail
           npm run build
           npx cap sync android
           cd android
@@ -115,6 +117,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'rm -f -- "$RUNNER_TEMP/busel-test.der"' EXIT
           apk=android/app/build/outputs/apk/debug/app-debug.apk
           aapt=$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)
           test -x "$aapt"
@@ -136,7 +139,7 @@ jobs:
           actual=$(awk '/^(Signer #1|V2 Signer:) certificate SHA-256 digest:/ {print tolower($NF)}' signer.txt)
           test "$actual" = "$expected"
           extracted=$(mktemp -d)
-          trap 'rm -rf -- "$extracted"' EXIT
+          trap 'rm -f -- "$RUNNER_TEMP/busel-test.der"; rm -rf -- "$extracted"' EXIT
           unzip -oq "$apk" 'assets/public/*' -d "$extracted"
           node scripts/verify-test.mjs android "$extracted"
           mkdir -p release-test

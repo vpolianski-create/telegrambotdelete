@@ -1,3 +1,4 @@
+import { TEST_BUILD } from './buildProfile';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BadgeToast } from './components/BadgeToast';
@@ -61,9 +62,9 @@ export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'home' });
 
   useEffect(() => { void init(); }, [init]);
-  useEffect(() => { if (ready) startAutoSync(); }, [ready]);
+  useEffect(() => { if (!TEST_BUILD && ready) startAutoSync(); }, [ready]);
   // автообновление: Windows — сама программа, Android — свой модуль (в режиме разработки не работает)
-  useEffect(() => { if (ready) startAutoUpdates(); }, [ready]);
+  useEffect(() => { if (!TEST_BUILD && ready) startAutoUpdates(); }, [ready]);
   const parentBadge = useAutoUpdate(needsParent);
   useEffect(() => {
     // «Как в Windows»: берём тему системы и следим за её сменой
@@ -106,7 +107,12 @@ export default function App() {
 
   return (
     <>
-      <div className="flex h-full max-sm:flex-col">
+      {TEST_BUILD && (
+        <div style={{ height: 22, lineHeight: '22px', textAlign: 'center', background: '#92400e', color: '#fff', fontSize: 12 }}>
+          TEST · тестовые данные
+        </div>
+      )}
+      <div className="flex h-full max-sm:flex-col" style={TEST_BUILD ? { height: 'calc(100% - 22px)' } : undefined}>
         <Sidebar hiddenOnPhone={IMMERSIVE.includes(route.name)} active={NAV[route.name]} reviewCount={reviewCount} parentBadge={parentBadge} onNavigate={(id) => setRoute({ name: id } as Route)} />
         <div ref={scroller} className="h-full min-w-0 flex-1 overflow-y-auto overscroll-contain max-sm:min-h-0">
           <AnimatePresence mode="wait">

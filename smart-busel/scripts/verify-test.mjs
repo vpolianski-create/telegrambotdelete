@@ -37,16 +37,23 @@ export function verifySource(get) {
   includes(get('src/sync/index.ts'), 'config: null,');
   includes(get('src/sync/service.ts'), 'return !!this.deps.config?.apiKey && !!this.deps.config.projectId;');
   const app = get('src/App.tsx');
-  includes(app, 'TEST · тестовые данные');
-  assert(!/startAuto(Sync|Updates)\s*\(/.test(app));
+  const profile = get('src/buildProfile.ts').replace(/^\s*\/\/.*$/gm, '').trim();
+  assert.equal(profile, 'export const TEST_BUILD = true;');
+  includes(app, "import { TEST_BUILD } from './buildProfile';", 'TEST · тестовые данные');
+  for (const fn of ['startAutoSync', 'startAutoUpdates']) {
+    const guarded = 'if (!TEST_BUILD && ready) ' + fn + '();';
+    assert.equal(app.split(guarded).length, 2, fn);
+  }
   const sync = get('src/sync/index.ts');
   assert.equal(sync.match(/new SyncService\s*\(/g)?.length, 1);
   assert.equal(sync.match(/config\s*:/g)?.length, 1);
   assert(!/syncService\.(start|syncNow)\s*\(/.test(app));
   const parent = get('src/screens/Parent.tsx');
-  includes(parent, 'accept=".json" disabled', 'const importData = async (_file:');
-  assert(!/\.importData\s*\(/.test(parent));
-  includes(get('src/store/useApp.ts'), "importData(_raw) { throw new Error('TEST: import disabled'); }", "name: 'Тест'");
+  includes(parent, "import { TEST_BUILD } from '../buildProfile';", 'Импорт отключён в TEST',
+    "TEST_BUILD ? 'busel-test-'", 'if (TEST_BUILD || !f) return;');
+  const store = get('src/store/useApp.ts');
+  includes(store, "import { TEST_BUILD } from '../buildProfile';", "name: TEST_BUILD ? 'Тест'");
+  assert(/importData\(raw\)\s*\{\s*if \(TEST_BUILD\) throw new Error\('TEST: import disabled'\);/.test(store));
   const platform = get('src/platform/index.ts');
   includes(platform, 'smart-busel-test-data', 'smart-busel-test-sync-secret', 'openDownload(_url: string): void { /* TEST: no production release download. */ }');
   const check = get('src/update/check.ts');
@@ -61,12 +68,13 @@ export function verifySource(get) {
         if (file === 'electron/updater.ts') continue;
         assert(!/VITE_DEV_SERVER_URL|\.loadURL\s*\(|\bnet\.(?:fetch|request)|\bfetch\s*\(|\bWebSocket\s*\(|['"](?:node:)?(?:https?|net|tls)['"]|electron-updater|shell\.openExternal|['"]\.\/updater['"]/.test(code), file);
       } else {
-        // Exclude only the declarations and the disabled input's call to its stub.
+        // Account for the compile-time guards. Reject additional call sites.
         let body = code;
+        if (file === 'src/App.tsx') body = body.replace('if (!TEST_BUILD && ready) startAutoSync();', '').replace('if (!TEST_BUILD && ready) startAutoUpdates();', '');
         if (file === 'src/sync/index.ts') body = body.replace('export function startAutoSync()', '');
         if (file === 'src/update/index.ts') body = body.replace('export function startAutoUpdates()', '');
-        if (file === 'src/store/useApp.ts') body = body.replace('importData(raw: unknown): void;', '').replace('importData(_raw) {', '');
-        if (file === 'src/screens/Parent.tsx') body = body.replace('void importData(e.target.files?.[0])', '');
+        if (file === 'src/store/useApp.ts') body = body.replace('importData(raw: unknown): void;', '').replace('importData(raw) {', '');
+        if (file === 'src/screens/Parent.tsx') body = body.replace('void importData(e.target.files?.[0])', '').replace('store.importData(raw);', '');
         assert(!/\b(?:startAutoSync|startAutoUpdates|importData)\s*(?:\?\.)?\s*\(/.test(body), file);
       }
     }
@@ -99,7 +107,8 @@ function verifyWeb(dir) {
   assert(!/googleapis\.com|api\.github\.com/.test(html));
   const assets = path.join(dir, 'assets');
   const js = fs.readdirSync(assets).filter(f => f.endsWith('.js')).map(f => read(path.join(assets, f))).join('\n');
-  includes(js, 'TEST: import disabled', 'smart-busel-test-data', 'smart-busel-test-sync-secret');
+  includes(js, 'busel-test-', 'Импорт отключён в TEST', 'TEST · тестовые данные', 'TEST: import disabled', 'smart-busel-test-data', 'smart-busel-test-sync-secret');
+  assert(!js.includes('Прогресс загружен') && !js.includes('Загрузить из файла'));
   assert(!/AIza[\w-]{35}/.test(js), 'Unexpected project configuration');
 }
 
@@ -149,8 +158,8 @@ if (process.argv[1] && fs.realpathSync.native(process.argv[1]) === fs.realpathSy
     'android/app/build.gradle', 'android/app/src/main/AndroidManifest.xml',
     'android/app/src/main/java/by/smartbusel/app/MainActivity.java',
     'android/app/src/main/res/values/strings.xml', 'capacitor.config.json', 'electron/main.ts',
-    'index.html', 'package.json', 'src/App.tsx', 'src/platform/index.ts', 'src/screens/Parent.tsx',
-    'src/store/useApp.ts', 'src/sync/firebase-config.json', 'src/sync/index.ts',
+    'index.html', 'package.json', 'src/buildProfile.ts', 'src/platform/index.ts',
+    'src/sync/firebase-config.json', 'src/sync/index.ts',
     'src/update/check.ts', 'vite.config.ts'
   ];
   if (process.argv[2] === 'source') {

@@ -30,22 +30,8 @@ if (env.GITHUB_EVENT_NAME === 'pull_request') {
   assert(env.GITHUB_REF_NAME === 'develop/v1.11' || task.test(env.GITHUB_REF_NAME));
 }
 const changes = [
-  [
-    "src/screens/Parent.tsx",
-    "saveTextFile(`umny-busel-${todayStr()}.json`",
-    "saveTextFile(`busel-test-${todayStr()}.json`"
-  ],
+  ['src/buildProfile.ts', 'export const TEST_BUILD = false;', 'export const TEST_BUILD = true;'],
   ["electron/main.ts", "  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://') && !url.startsWith(process.env.VITE_DEV_SERVER_URL ?? '\\0')) e.preventDefault(); });", "  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });"],
-  [
-    "src/screens/Parent.tsx",
-    "  const importData = async (f: File | undefined) => {\n    if (!f) return;\n    if (await syncService.enabled()) { setMsg('Сначала отключите синхронизацию (раздел «Синхронизация»), потом загрузите копию.'); return; }\n    try {\n      const raw = JSON.parse(await f.text());\n      if (typeof raw.points !== 'number') throw new Error('bad');\n      store.importData(raw);\n      setMsg('Прогресс загружен');\n    } catch { setMsg('Не получилось прочитать файл'); }\n  };\n",
-    "  const importData = async (_file: File | undefined) => { setMsg(\"TEST\"); };\n"
-  ],
-  [
-    "src/store/useApp.ts",
-    "    importData(raw) {\n      // копия из файла: сведения о синхронизации (если были) не берём — иначе прогресс мог бы удвоиться\n      const { sync: _ignored, ...rest } = (raw ?? {}) as Partial<Data>;\n      void _ignored;\n      commit({ ...merge(rest, true), sync: undefined });\n    },\n",
-    "    importData(_raw) { throw new Error('TEST: import disabled'); },\n"
-  ],
   [
     "src/update/check.ts",
     "  try {\n    const saved = JSON.parse(localStorage.getItem(LS_KEY) ?? 'null') as { at: number; info: UpdateInfo | null } | null;\n    if (!force && saved && Date.now() - saved.at < EVERY_MS) {\n      const info = saved.info && isNewer(saved.info.version, current) ? saved.info : null;\n      useUpdate.setState({ info });\n      return info;\n    }\n  } catch { /* нет сохранённой проверки — проверим */ }\n  try {\n    const res = await http(API, { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });\n    if (!res.ok) return useUpdate.getState().info;\n    const info = pickUpdate(await res.json() as GhRelease[], current, platform);\n    try { localStorage.setItem(LS_KEY, JSON.stringify({ at: Date.now(), info })); } catch { /* не страшно */ }\n    useUpdate.setState({ info });\n    return info;\n  } catch {\n    return useUpdate.getState().info;\n  }\n}\n",
@@ -134,21 +120,6 @@ const changes = [
     "        // TEST: no native updater."
   ],
   [
-    "src/App.tsx",
-    "  useEffect(() => { if (ready) startAutoSync(); }, [ready]);",
-    "  // TEST: no automatic cloud sync."
-  ],
-  [
-    "src/App.tsx",
-    "  useEffect(() => { if (ready) startAutoUpdates(); }, [ready]);",
-    "  // TEST: no automatic updates."
-  ],
-  [
-    "src/App.tsx",
-    "    <>\n      <div className=\"flex h-full max-sm:flex-col\">",
-    "    <>\n      <div style={{ position: \"fixed\", top: 2, right: 8, zIndex: 9999, pointerEvents: \"none\", background: \"#92400e\", color: \"#fff\", fontSize: 12, padding: \"2px 6px\", borderRadius: 4 }}>TEST · тестовые данные</div>\n      <div className=\"flex h-full max-sm:flex-col\">"
-  ],
-  [
     "src/sync/index.ts",
     "config: config.apiKey && config.projectId ? config : null,",
     "config: null, // TEST: no access to production Firebase"
@@ -172,16 +143,6 @@ const changes = [
   window.open(url, '_blank', 'noopener');
 }`,
     "export function openDownload(_url: string): void { /* TEST: no production release download. */ }"
-  ],
-  [
-    "src/screens/Parent.tsx",
-    "<label className=\"cursor-pointer rounded-xl2 bg-soft px-5 py-3\">Загрузить из файла\n          <input type=\"file\" accept=\".json\" className=\"hidden\"",
-    "<label aria-disabled=\"true\" className=\"rounded-xl2 bg-soft px-5 py-3\">Импорт отключён в TEST\n          <input type=\"file\" accept=\".json\" disabled className=\"hidden\""
-  ],
-  [
-    "src/store/useApp.ts",
-    "name: 'Женя', pin: '0000'",
-    "name: 'Тест', pin: '0000'"
   ],
   [
     "index.html",
