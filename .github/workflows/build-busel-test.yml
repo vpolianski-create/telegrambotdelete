@@ -132,7 +132,8 @@ jobs:
           "$signer" verify --print-certs "$apk" | tee signer.txt
           expected=$(sha256sum "$RUNNER_TEMP/busel-test.der" | cut -d' ' -f1)
           test "$expected" != a02f30764360b0795985a4b0cfa6240f6e6acbcefff85ecf1ec6a999b2282a81
-          actual=$(awk '/^Signer #[0-9]+ certificate( #[0-9]+)? SHA-256 digest:/ {print tolower($NF)}' signer.txt)
+          test "$(grep -c 'certificate SHA-256 digest:' signer.txt)" = 1
+          actual=$(awk '/^(Signer #1|V2 Signer:) certificate SHA-256 digest:/ {print tolower($NF)}' signer.txt)
           test "$actual" = "$expected"
           extracted=$(mktemp -d)
           trap 'rm -rf -- "$extracted"' EXIT
