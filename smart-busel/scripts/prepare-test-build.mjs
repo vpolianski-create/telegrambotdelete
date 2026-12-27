@@ -30,6 +30,11 @@ if (env.GITHUB_EVENT_NAME === 'pull_request') {
   assert(env.GITHUB_REF_NAME === 'develop/v1.11' || task.test(env.GITHUB_REF_NAME));
 }
 const changes = [
+  [
+    "src/screens/Parent.tsx",
+    "saveTextFile(`umny-busel-${todayStr()}.json`",
+    "saveTextFile(`busel-test-${todayStr()}.json`"
+  ],
   ["electron/main.ts", "  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://') && !url.startsWith(process.env.VITE_DEV_SERVER_URL ?? '\\0')) e.preventDefault(); });", "  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });"],
   [
     "src/screens/Parent.tsx",
